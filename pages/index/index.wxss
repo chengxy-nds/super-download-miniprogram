@@ -1,0 +1,53 @@
+/* Super 下载 · 小程序版首页样式（与独立站同一套简洁风格：浅灰底、黑底白字主按钮） */
+.page { padding: 56rpx 32rpx 96rpx; }
+.header { margin-bottom: 8rpx; }
+.title { display: block; font-size: 52rpx; font-weight: 700; letter-spacing: 1rpx; }
+.sub { display: block; margin-top: 8rpx; color: #666; font-size: 28rpx; }
+.parse-box { margin-top: 28rpx; }
+.input { width: 100%; border: 1px solid #ddd; border-radius: 24rpx; padding: 24rpx 28rpx; font-size: 30rpx; background: #fff; min-height: 150rpx; box-sizing: border-box; }
+.row { display: flex; gap: 20rpx; margin-top: 24rpx; }
+.btn { flex: 1; border: none; border-radius: 20rpx; padding: 0; height: 88rpx; line-height: 88rpx; font-size: 30rpx; }
+.btn.primary { background: #111; color: #fff; }
+.btn.ghost { background: #fff; color: #111; border: 1px solid #ddd; }
+.btn.small { flex: 1 1 30%; font-size: 26rpx; height: 76rpx; line-height: 76rpx; }
+.btn[disabled] { opacity: .5; }
+.msg { margin-top: 24rpx; font-size: 28rpx; color: #b3261e; }
+.msg.ok { color: #1a7f37; }
+.via { margin-top: 8rpx; font-size: 24rpx; color: #888; }
+.result { margin-top: 16rpx; }
+.author { display: flex; align-items: center; margin: 48rpx 0 16rpx; color: #555; font-size: 28rpx; }
+.avatar { width: 72rpx; height: 72rpx; border-radius: 50%; background: #eee; margin-right: 20rpx; }
+.h2 { display: block; font-size: 38rpx; font-weight: 600; line-height: 1.4; margin-bottom: 16rpx; }
+.body-text { display: block; white-space: pre-wrap; word-break: break-all; font-size: 30rpx; margin-bottom: 20rpx; }
+.tags { display: flex; flex-wrap: wrap; margin-bottom: 32rpx; }
+.tag { background: #f0f0f0; border-radius: 40rpx; padding: 6rpx 20rpx; font-size: 24rpx; color: #555; margin: 0 12rpx 12rpx 0; }
+.actions { display: flex; flex-wrap: wrap; gap: 16rpx; margin-bottom: 36rpx; }
+.video-block { margin-bottom: 8rpx; }
+.player { width: 100%; border-radius: 24rpx; background: #000; max-height: 70vh; }
+.hint { font-size: 26rpx; color: #888; margin: 8rpx 0 0; }
+.grid-head { display: flex; justify-content: space-between; align-items: baseline; margin: 44rpx 0 20rpx; font-size: 28rpx; }
+.legend { color: #888; font-size: 24rpx; }
+.badge { font-size: 22rpx; border-radius: 8rpx; padding: 2rpx 10rpx; color: #fff; }
+.badge.original { background: #1a7f37; }
+.badge.preview { background: #999; }
+.grid { display: flex; flex-wrap: wrap; justify-content: space-between; margin-top: 20rpx; }
+.card { width: 48%; background: #fff; border: 1px solid #eee; border-radius: 24rpx; overflow: hidden; margin-bottom: 20rpx; box-sizing: border-box; }
+.card-img { width: 100%; height: 440rpx; display: block; background: #eee; }
+.card-meta { padding: 16rpx; font-size: 24rpx; color: #666; display: flex; justify-content: space-between; align-items: center; }
+.size { white-space: nowrap; }
+.save { width: 100%; border: none; border-top: 1px solid #eee; border-radius: 0; background: #fff; padding: 0; height: 72rpx; line-height: 72rpx; font-size: 26rpx; }
+.save.live { color: #c2185b; font-weight: 600; }
+.history { margin-top: 64rpx; border-top: 1px solid #e5e5e5; padding-top: 24rpx; }
+.history-toggle { width: 100%; background: none; border: none; display: flex; justify-content: space-between; font-size: 28rpx; color: #555; padding: 12rpx 0; }
+.history-toggle::after { border: none; }
+.chev { transition: transform .2s; }
+.chev.open { transform: rotate(90deg); }
+.history-item { display: flex; justify-content: space-between; align-items: center; padding: 20rpx 4rpx; border-bottom: 1px solid #eee; font-size: 28rpx; }
+.history-main { display: flex; flex-direction: column; flex: 1; }
+.history-small { color: #999; font-size: 24rpx; margin-top: 4rpx; }
+.history-del { border: none; background: none; color: #b3261e; font-size: 26rpx; padding: 0 0 0 20rpx; flex: none; }
+.history-del::after { border: none; }
+.footer { margin-top: 72rpx; font-size: 24rpx; color: #aaa; white-space: pre-wrap; line-height: 1.8; }
+.toast { position: fixed; left: 50%; bottom: 56rpx; transform: translateX(-50%); width: 86%; background: rgba(20, 20, 20, .94); color: #fff; border-radius: 24rpx; padding: 26rpx 32rpx; font-size: 28rpx; z-index: 50; box-shadow: 0 8rpx 30rpx rgba(0, 0, 0, .25); box-sizing: border-box; }
+.toast-bar { height: 8rpx; background: rgba(255, 255, 255, .25); border-radius: 4rpx; margin-top: 18rpx; overflow: hidden; }
+.toast-fill { display: block; height: 100%; width: 0; background: #fff; }
