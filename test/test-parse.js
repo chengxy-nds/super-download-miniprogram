@@ -4,7 +4,11 @@
  *
  * 用 mock wx 加载 utils/parse.js，跑合成数据用例：
  * 抖音图文、动图 url_list 与 opaque vid 两种、视频帖、小红书 imageList、
- * 图片文件头尺寸解析、\u002F 转义。
+ * 图片文件头尺寸解析、\u002F 转义、快手三种链接形态 / 转义 JSON / 反爬 JSON / 图集不支持、
+ * 哔哩哔哩 b23.tv 短链识别 / BV 提取 / view 返回解析 / 多 P cid / playurl 单文件 MP4 取流 /
+ * 匿名画质上限处理（按实际返回写，不写死）、微博三种链接形态 / bid→mid 换算 /
+ * mblog 解析（文案/作者/pics/video 优先级链）/ 长文 / 转发帖 / >9 图重调 /
+ * 访客 302 时的明确处理 / 418 退避。
  * 最后用真实链接调一次 Vercel 兜底接口，只记录结果（沙箱是机房 IP，
  * 调用失败是已知现象，不作为通过/失败判定）。
  */
@@ -159,7 +163,329 @@ const XHS_HTML =
   JSON.stringify(XHS_STATE) +
   '</script></body></html>';
 
+// ---------- 快手合成数据（字段名与取值来自 2026-12-01 沙箱实测的真实分享页） ----------
+
+const KS_INNER = {
+  mainMvUrls: [
+    {
+      cdn: 'tymov2.a.kwimgs.com',
+      url: 'https://tymov2.a.kwimgs.com/upic/2024/12/29/22/test_b.mp4?clientCacheKey=3xgqdzu8cnrpmqq_b.mp4&tt=b&di=5751e507&bp=10000',
+    },
+  ],
+  coverUrls: [
+    {
+      cdn: 'p2.a.yximgs.com',
+      url: 'https://p2.a.yximgs.com/upic/2024/12/29/22/test.jpg?clientCacheKey=3xgqdzu8cnrpmqq.jpg&di=5751e507&bp=10000',
+    },
+  ],
+  audioUrls: [{ cdn: 'tx2.a.yximgs.com', url: 'https://tx2.a.yximgs.com/bs2/ost/test.m4a' }],
+  caption: '哥哥我会魔法一人就能变成两 #为自己代言',
+  userName: '秀妍日记',
+  userId: 3795214411,
+  photoType: 'VIDEO',
+};
+// 未转义的内嵌 JSON（实测分享页就是这种形态）。
+const KS_HTML_PLAIN =
+  '<html><body><script>window.__DATA__ = ' + JSON.stringify(KS_INNER) + ';</script></body></html>';
+// 转义过的内嵌 JSON 字符串：整段 JSON 被包成一个 JS 字符串，\" \\/ 都转义过。
+const KS_HTML_ESCAPED =
+  '<html><body><script>window.__DATA__ = ' +
+  JSON.stringify(JSON.stringify(KS_INNER)) +
+  ';</script></body></html>';
+// PC 页反爬 JSON：63 字节，无媒体数据（2026-09-23 实测结论）。
+const KS_BLOCKED_JSON = '{"result":0,"error_msg":"request blocked by anti-spider check"}';
+// 图集：有文案和 photoType=PHOTO，但无 mainMvUrls、无图片字段。
+const KS_ALBUM_HTML =
+  '<html><body><script>window.__DATA__ = ' +
+  JSON.stringify({ caption: '一组好看的图集 #日常', userName: '图集作者', userId: 123, photoType: 'PHOTO' }) +
+  ';</script></body></html>';
+
+// ---------- 哔哩哔哩合成数据（字段与取值来自 2026-12-01 沙箱实测的真实视频） ----------
+
+// 何同学 2P 视频 BV13v411v7Zo：view 接口返回（标题、UP 主、封面、分 P cid）。
+const BILI_VIEW_2P = {
+  code: 0,
+  message: '0',
+  ttl: 1,
+  data: {
+    bvid: 'BV13v411v7Zo',
+    aid: 123456789,
+    title: '【何同学】整理自己的生活（P2附库克采访）',
+    desc: '整理自己的生活，P2 是和苹果 CEO 库克的采访。',
+    pic: 'http://i2.hdslb.com/bfs/archive/c1fc748d3e30811ff2f0d4f2d7a77fb562966.jpg',
+    duration: 1663,
+    owner: { mid: 258726804, name: '老师好我叫何同学', face: 'https://i2.hdslb.com/bfs/face/abc123.jpg' },
+    pages: [
+      { cid: 299328303, page: 1, part: '整理自己的生活', duration: 568 },
+      { cid: 299329375, page: 2, part: '和苹果CEO库克的采访', duration: 1095 },
+    ],
+  },
+};
+// 单 P 视频 BV1toVL64ENg（无语了，这傻大橘）：view 接口返回。
+const BILI_VIEW_1P = {
+  code: 0,
+  message: '0',
+  ttl: 1,
+  data: {
+    bvid: 'BV1toVL64ENg',
+    aid: 987654321,
+    title: '无语了，这傻大橘，不想养就说啊！',
+    desc: '听到叫声还以为是啥事，原来是被傻大橘给压住了。',
+    pic: 'http://i0.hdslb.com/bfs/archive/bab1d0c5f2b013a797008304e68c664644cf1748.jpg',
+    duration: 26,
+    owner: { mid: 326909087, name: '孤行天下影相随', face: 'https://i2.hdslb.com/bfs/face/xyz789.jpg' },
+    pages: [{ cid: 38728761659, page: 1, part: '无语了，这傻大橘，不想养就说啊！', duration: 26 }],
+  },
+};
+// 视频页 __INITIAL_STATE__（与 BILI_VIEW_2P 同一份 videoData，用于页面兜底）。
+const BILI_STATE_2P = { videoData: BILI_VIEW_2P.data };
+const BILI_PAGE_HTML_2P =
+  '<html><head></head><body><!--' +
+  'x'.repeat(2500) +
+  '--><script>window.__INITIAL_STATE__ = ' +
+  JSON.stringify(BILI_STATE_2P) +
+  '</script></body></html>';
+// view 接口被拦时的返回（沙箱实测 3/3 都是这个）。
+const BILI_VIEW_412 = { code: -412, message: 'request was banned', ttl: 1 };
+const BILI_VIEW_400 = { code: -400, message: '请求错误', ttl: 1 };
+const BILI_VIEW_404 = { code: -404, message: '啥都木有', ttl: 1 };
+// playurl：qn=80 请求、实际返回 720P（qn=64）的单文件 MP4，两条 durl 取 size 最大的。
+const BILI_PLAYURL_64 = {
+  code: 0,
+  message: '0',
+  ttl: 1,
+  data: {
+    quality: 64,
+    format: 'mp4720',
+    durl: [
+      { order: 1, length: 25109, size: 4321253, url: 'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/59/16/38728761659/38728761659-1-192.mp4?e=ig8euxZM2rNcNbRahbdVhwdlhWu' },
+      { order: 2, length: 25109, size: 1000, url: 'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/59/16/38728761659/38728761659-1-192-small.mp4?e=xxx' },
+    ],
+  },
+};
+// playurl：P2 的 cid，qn=80 请求、实际返回 1080P（qn=80）。
+const BILI_PLAYURL_80 = {
+  code: 0,
+  message: '0',
+  ttl: 1,
+  data: {
+    quality: 80,
+    format: 'mp41080',
+    durl: [
+      { order: 1, length: 1095000, size: 99999999, url: 'https://upos-hz-mirrorakam.akamaized.net/upgcxcode/75/93/299329375/299329375-1-208.mp4?e=ig8euxZM2rNcNbRVhzdVh' },
+    ],
+  },
+};
+// playurl：只有 DASH 分轨（无 durl），音频轨按 bandwidth 最大挑。
+const BILI_PLAYURL_DASH = {
+  code: 0,
+  message: '0',
+  ttl: 1,
+  data: {
+    quality: 80,
+    format: 'flv720',
+    dash: {
+      video: [
+        { id: 80, baseUrl: 'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/video80.m4s', bandwidth: 5000000 },
+        { id: 64, baseUrl: 'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/video64.m4s', bandwidth: 2000000 },
+      ],
+      audio: [
+        { id: 30280, baseUrl: 'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/audio30280.m4a', bandwidth: 320000 },
+        { id: 30232, baseUrl: 'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/audio30232.m4a', bandwidth: 128000 },
+      ],
+    },
+  },
+};
+
+// ---------- 微博合成数据（字段与取值按任务给定的已验证规格构造） ----------
+
+// 真实帖子 id（沙箱真链接探测用同一 id）；bid PnoNfF9Be 与该 mid 双向换算一致（已验证）。
+const WB_MID_TEXT = '5155768539808352';
+const WB_BID_TEXT = 'PnoNfF9Be';
+const WB_MID_VIDEO = '5155768539808356';
+const WB_MID_MANY = '5155768539808355';
+const WB_MID_302 = '5155768539808353';
+const WB_MID_418 = '5155768539808354';
+
+function wbPic(i) {
+  return {
+    pid: 'pid' + i,
+    url: 'https://wx1.sinaimg.cn/thumbnail/pid' + i + '.jpg',
+    size: 'orj360',
+    geo: { width: 360, height: 270 },
+    large: {
+      size: 'large',
+      url: 'https://wx1.sinaimg.cn/large/pid' + i + '.jpg',
+      geo: { width: '1320', height: '990' },
+    },
+  };
+}
+function wbPics(n) {
+  const arr = [];
+  for (let i = 1; i <= n; i++) arr.push(wbPic(i));
+  return arr;
+}
+
+// 图文帖：raw_text 优先、3 张九宫格、话题 #公园# #散步。
+const WB_SHOW_TEXT = {
+  ok: 1,
+  data: {
+    id: WB_MID_TEXT,
+    mid: WB_MID_TEXT,
+    bid: WB_BID_TEXT,
+    raw_text: '今天天气很好，去公园走了走 #公园 #散步',
+    text: '今天天气很好，去公园走了走 <a href="#">#公园#</a> <a href="#">#散步#</a>',
+    user: {
+      id: 1234567890,
+      idstr: '1234567890',
+      screen_name: '测试博主',
+      profile_image_url: 'https://tva1.sinaimg.cn/avatar.jpg',
+      avatar_large: 'https://tva1.sinaimg.cn/avatar_large.jpg',
+    },
+    pics: wbPics(3),
+    pic_num: 3,
+    isLongText: false,
+  },
+};
+// 视频帖：长文 + page_info 视频（media_info 只有低清键，urls 里有 720p 键）。
+const WB_SHOW_VIDEO = {
+  ok: 1,
+  data: {
+    id: WB_MID_VIDEO,
+    mid: WB_MID_VIDEO,
+    bid: 'PnoNfF9Bi',
+    raw_text: '一段视频',
+    text: '一段视频',
+    user: { id: 1234567890, idstr: '1234567890', screen_name: '视频博主', profile_image_url: 'https://tva1.sinaimg.cn/avatar2.jpg' },
+    pics: [],
+    pic_num: 0,
+    isLongText: true,
+    page_info: {
+      type: 'video',
+      page_pic: { url: 'https://wx1.sinaimg.cn/large/cover1.jpg' },
+      media_info: {
+        mp4_ld_mp4: 'https://f.video.weibocdn.com/ld.mp4',
+        stream_url: 'https://f.video.weibocdn.com/stream.mp4',
+      },
+      urls: { mp4_720p_mp4: 'https://f.video.weibocdn.com/720p.mp4' },
+    },
+  },
+};
+const WB_EXTEND_VIDEO = {
+  ok: 1,
+  data: { longTextContent: '一段视频，这是完整长文案，比截断的 raw_text 更长 #视频' },
+};
+// 高清 ajax：playback_list 里 720P / 1080P 两个 mp4 + 一个 m3u8（应被过滤掉）。
+const WB_AJAX_VIDEO = {
+  ok: 1,
+  data: {
+    id: WB_MID_VIDEO,
+    mid: WB_MID_VIDEO,
+    page_info: {
+      type: 'video',
+      media_info: {
+        playback_list: [
+          { mime: 'video/mp4', url: 'https://f.video.weibocdn.com/720p_hd.mp4', width: 1280, height: 720, bitrate: 2000000, quality: '720p' },
+          { mime: 'video/mp4', url: 'https://f.video.weibocdn.com/1080p_hd.mp4', width: 1920, height: 1080, bitrate: 5000000, quality: '1080p' },
+          { mime: 'application/x-mpegURL', url: 'https://f.video.weibocdn.com/list.m3u8', width: 1920, height: 1080, bitrate: 9000000 },
+        ],
+      },
+    },
+  },
+};
+// >9 图：第一次 show 只给 9 张（pic_num=12），第二次给全量 12 张。
+const WB_SHOW_MANY_9 = {
+  ok: 1,
+  data: {
+    id: WB_MID_MANY,
+    mid: WB_MID_MANY,
+    raw_text: '十二张图',
+    text: '十二张图',
+    user: { screen_name: '多图博主' },
+    pics: wbPics(9),
+    pic_num: 12,
+    isLongText: false,
+  },
+};
+const WB_SHOW_MANY_12 = {
+  ok: 1,
+  data: {
+    id: WB_MID_MANY,
+    mid: WB_MID_MANY,
+    raw_text: '十二张图',
+    text: '十二张图',
+    user: { screen_name: '多图博主' },
+    pics: wbPics(12),
+    pic_num: 12,
+    isLongText: false,
+  },
+};
+// 302 / 418 后恢复的简单帖子。
+function wbShowSimple(mid) {
+  return {
+    ok: 1,
+    data: {
+      id: mid,
+      mid: mid,
+      raw_text: '简单帖子',
+      text: '简单帖子',
+      user: { screen_name: '简单博主' },
+      pics: [wbPic(1)],
+      pic_num: 1,
+      isLongText: false,
+    },
+  };
+}
+// 转发帖：自己无图无视频，原帖有图有视频。
+const WB_SHOW_RETWEET = {
+  ok: 1,
+  data: {
+    mid: '5155768539808357',
+    raw_text: '转一个',
+    text: '转一个',
+    user: { screen_name: '转发者' },
+    pics: [],
+    pic_num: 0,
+    isLongText: false,
+    retweeted_status: {
+      mid: '5155768539808358',
+      raw_text: '原帖内容 #原帖',
+      text: '原帖内容',
+      user: { screen_name: '原作者' },
+      pics: [wbPic(9)],
+      pic_num: 1,
+      isLongText: false,
+      page_info: {
+        type: 'video',
+        media_info: { stream_url: 'https://f.video.weibocdn.com/rt.mp4' },
+        urls: {},
+      },
+    },
+  },
+};
+// pics 为空、只有 pic_infos 的帖子（large.url 补图）。
+const WB_MINFO = {
+  mid: '1',
+  raw_text: 'x',
+  user: { screen_name: 'a' },
+  pics: [],
+  pic_infos: {
+    pidA: { large: { url: 'https://wx2.sinaimg.cn/large/pidA.jpg' } },
+    pidB: { large: { url: 'https://wx2.sinaimg.cn/large/pidB.jpg' } },
+  },
+  pic_num: 2,
+};
+// 访客接口 JSONP 返回。
+const WB_VISITOR_JSONP =
+  'visitor_gray_callback({"retcode":20000000,"msg":"succ","data":{"sub":"_2A1234567890","subp":"0033abc-def","tid":""}})';
+const WB_GEN_TID =
+  'gen_callback({"retcode":20000000,"msg":"","data":{"tid":"TID123456","confidence":100}})';
+const WB_INCARNATE =
+  'incarnate_callback({"retcode":20000000,"msg":"","data":{"sub":"_2AHD123456","subp":"0033hd-xyz"}})';
+
 // ---------- mock wx ----------
+
+const weiboShowCalls = {};
 
 global.wx = {
   request(opts) {
@@ -185,6 +511,138 @@ global.wx = {
     }
     if (url.indexOf('xhslink.cn') !== -1) {
       done({ statusCode: 200, data: XHS_HTML, header: {} });
+      return;
+    }
+    // 快手：短链直接返回转义过的分享页（模拟请求层跟随 302 后的最终页面）。
+    if (url.indexOf('v.kuaishou.com/KuPc5nPF') !== -1) {
+      done({ statusCode: 200, data: KS_HTML_ESCAPED, header: {} });
+      return;
+    }
+    // 快手：/f/ 长链直接返回未转义的分享页（模拟跳转后的最终页面）。
+    if (url.indexOf('www.kuaishou.com/f/AbCdEfGh') !== -1) {
+      done({ statusCode: 200, data: KS_HTML_PLAIN, header: {} });
+      return;
+    }
+    // 快手：移动分享页 m.gifshow.com/fw/photo/<id>（短链第二次请求走这里）。
+    if (url.indexOf('m.gifshow.com/fw/photo/3xgqdzu8cnrpmqq') !== -1) {
+      done({ statusCode: 200, data: KS_HTML_PLAIN, header: {} });
+      return;
+    }
+    // 快手：反爬页（63 字节 JSON）。
+    if (url.indexOf('m.gifshow.com/fw/photo/blockedid') !== -1) {
+      done({ statusCode: 200, data: KS_BLOCKED_JSON, header: {} });
+      return;
+    }
+    // 快手：图集（短链与分享页都返回同一份图集页）。
+    if (url.indexOf('short-video/albumid1') !== -1 || url.indexOf('m.gifshow.com/fw/photo/albumid1') !== -1) {
+      done({ statusCode: 200, data: KS_ALBUM_HTML, header: {} });
+      return;
+    }
+    // 哔哩哔哩：b23.tv 短链直接返回最终视频页（模拟请求层跟随跳转后的页面）。
+    if (url.indexOf('b23.tv/xxxBili') !== -1) {
+      done({ statusCode: 200, data: BILI_PAGE_HTML_2P, header: {} });
+      return;
+    }
+    // 哔哩哔哩：view 接口——BV13v411v7Zo 被拦（-412），走页面兜底；BV1toVL64ENg 正常返回。
+    if (url.indexOf('api.bilibili.com/x/web-interface/view') !== -1) {
+      if (url.indexOf('BV13v411v7Zo') !== -1) {
+        done({ statusCode: 412, data: BILI_VIEW_412, header: {} });
+      } else if (url.indexOf('BV1toVL64ENg') !== -1) {
+        done({ statusCode: 200, data: BILI_VIEW_1P, header: {} });
+      } else {
+        fail('request:fail mocked unknown bvid');
+      }
+      return;
+    }
+    // 哔哩哔哩：取流——P2 的 cid 返回 1080P，其余返回 720P。
+    if (url.indexOf('api.bilibili.com/x/player/playurl') !== -1) {
+      if (url.indexOf('cid=299329375') !== -1) {
+        done({ statusCode: 200, data: BILI_PLAYURL_80, header: {} });
+      } else {
+        done({ statusCode: 200, data: BILI_PLAYURL_64, header: {} });
+      }
+      return;
+    }
+    // 哔哩哔哩：视频页（页面兜底读 __INITIAL_STATE__）。
+    if (url.indexOf('www.bilibili.com/video/BV13v411v7Zo') !== -1) {
+      done({ statusCode: 200, data: BILI_PAGE_HTML_2P, header: {} });
+      return;
+    }
+    // 微博：访客会话 genvisitor2（注意：要先于 genvisitor 判断，URL 里都含 genvisitor）。
+    if (url.indexOf('visitor/genvisitor2') !== -1) {
+      done({ statusCode: 200, data: WB_VISITOR_JSONP, header: {} });
+      return;
+    }
+    // 微博高清：passport genvisitor 取 tid。
+    if (url.indexOf('passport.weibo.com/visitor/genvisitor') !== -1) {
+      done({ statusCode: 200, data: WB_GEN_TID, header: {} });
+      return;
+    }
+    // 微博高清：incarnate 取 sub/subp。
+    if (url.indexOf('visitor/visitor?a=incarnate') !== -1) {
+      done({ statusCode: 200, data: WB_INCARNATE, header: {} });
+      return;
+    }
+    // 微博高清：ajax show 取 playback_list。
+    if (url.indexOf('weibo.com/ajax/statuses/show') !== -1) {
+      done({ statusCode: 200, data: JSON.stringify(WB_AJAX_VIDEO), header: {} });
+      return;
+    }
+    // 微博长文：extend 取 longTextContent。
+    if (url.indexOf('m.weibo.cn/statuses/extend') !== -1) {
+      done({ statusCode: 200, data: JSON.stringify(WB_EXTEND_VIDEO), header: {} });
+      return;
+    }
+    // 微博主接口：按 mid 分流，第 1 次 302 / 418、第 2 次恢复；>9 图第 1 次 9 张、第 2 次 12 张。
+    if (url.indexOf('m.weibo.cn/statuses/show') !== -1) {
+      const key = url;
+      weiboShowCalls[key] = (weiboShowCalls[key] || 0) + 1;
+      const n = weiboShowCalls[key];
+      if (url.indexOf('id=' + WB_MID_302) !== -1) {
+        if (n === 1) done({ statusCode: 302, data: '', header: { location: 'https://passport.weibo.com/visitor/visitor' } });
+        else done({ statusCode: 200, data: JSON.stringify(wbShowSimple(WB_MID_302)), header: {} });
+        return;
+      }
+      if (url.indexOf('id=' + WB_MID_418) !== -1) {
+        if (n === 1) done({ statusCode: 418, data: '418', header: {} });
+        else done({ statusCode: 200, data: JSON.stringify(wbShowSimple(WB_MID_418)), header: {} });
+        return;
+      }
+      if (url.indexOf('id=' + WB_MID_MANY) !== -1) {
+        done({
+          statusCode: 200,
+          data: JSON.stringify(n === 1 ? WB_SHOW_MANY_9 : WB_SHOW_MANY_12),
+          header: {},
+        });
+        return;
+      }
+      if (url.indexOf('id=' + WB_MID_VIDEO) !== -1) {
+        done({ statusCode: 200, data: JSON.stringify(WB_SHOW_VIDEO), header: {} });
+        return;
+      }
+      if (url.indexOf('id=' + WB_MID_TEXT) !== -1) {
+        done({ statusCode: 200, data: JSON.stringify(WB_SHOW_TEXT), header: {} });
+        return;
+      }
+      fail('request:fail mocked unknown weibo mid: ' + url);
+      return;
+    }
+    // 微博短链：t.cn / mapp fx 跳转后的页面 HTML 里含帖子链接。
+    if (url.indexOf('t.cn/') !== -1 || url.indexOf('mapp.api.weibo.cn/fx/') !== -1) {
+      done({
+        statusCode: 200,
+        data: '<html><head><link rel="canonical" href="https://m.weibo.cn/status/' + WB_MID_TEXT + '"></head><body></body></html>',
+        header: {},
+      });
+      return;
+    }
+    // 微博 fid 播放页：无帖子链接，只有直链 mp4（兜底）。
+    if (url.indexOf('video.weibo.com/show?fid=') !== -1) {
+      done({
+        statusCode: 200,
+        data: '<html><body><video src="https://f.video.weibocdn.com/fid720.mp4"></video></body></html>',
+        header: {},
+      });
       return;
     }
     if (url.indexOf('aweme/v1/web/aweme/detail') !== -1) {
@@ -316,6 +774,408 @@ async function main() {
   check('小红书标签含 圣诞', xhsBase && xhsBase.tags.indexOf('圣诞') !== -1);
   check('小红书作者是会玩儿', xhsBase && xhsBase.author.name === '会玩儿');
 
+  console.log('--- 快手（纯数据） ---');
+  check('快手反爬 JSON 正好 63 字节', KS_BLOCKED_JSON.length === 63, '实际 ' + KS_BLOCKED_JSON.length);
+  check('快手识别短链 v.kuaishou.com', parse.isKuaishouUrl('https://v.kuaishou.com/KuPc5nPF') === true);
+  check('快手识别 /f/ 长链', parse.isKuaishouUrl('https://www.kuaishou.com/f/AbCdEfGh') === true);
+  check('快手识别 short-video 长链', parse.isKuaishouUrl('https://www.kuaishou.com/short-video/5193494945927590140') === true);
+  check('快手识别 fw/photo 分享页', parse.isKuaishouUrl('https://m.chenzhongtech.com/fw/photo/3xgqdzu8cnrpmqq') === true);
+  check('抖音链接不认成快手', parse.isKuaishouUrl('https://v.douyin.com/P8U6fPHgRn8/') === false);
+  check(
+    '快手 short-video 长链取 id',
+    parse.extractKuaishouIdFromUrl('https://www.kuaishou.com/short-video/5193494945927590140') === '5193494945927590140'
+  );
+  check(
+    '快手短链跳转后的 fw/photo 取 id',
+    parse.extractKuaishouIdFromUrl('https://v.m.chenzhongtech.com/fw/photo/3xgqdzu8cnrpmqq?cc=share_copylink&photoId=3xgqdzu8cnrpmqq') === '3xgqdzu8cnrpmqq'
+  );
+  check(
+    '快手长视频 fw/long-video 取 id',
+    parse.extractKuaishouIdFromUrl('https://kph8gvfz.m.chenzhongtech.com/fw/long-video/3xv3kqc6u2gih8i?cc=share_im') === '3xv3kqc6u2gih8i'
+  );
+  check('快手短链本身无 id（靠跳转）', parse.extractKuaishouIdFromUrl('https://v.kuaishou.com/KuPc5nPF') === null);
+  check('快手 /f/ 长链本身无 id（靠跳转）', parse.extractKuaishouIdFromUrl('https://www.kuaishou.com/f/AbCdEfGh') === null);
+  check(
+    'unescapeEmbeddedText 解除 \\" \\/ \\uXXXX 转义',
+    parse.unescapeEmbeddedText('https:\\/\\/a.com\\/x.mp4 \\u4e2d\\"') === 'https://a.com/x.mp4 中"',
+    parse.unescapeEmbeddedText('https:\\/\\/a.com\\/x.mp4 \\u4e2d\\"')
+  );
+  check(
+    '反爬短 JSON 判定为 blocked',
+    parse.isKuaishouBlockedPage(KS_BLOCKED_JSON) === true
+  );
+  check(
+    '正常作品页不判定为 blocked',
+    parse.isKuaishouBlockedPage(KS_HTML_PLAIN) === false
+  );
+
+  const ksPlain = parse.extractKuaishouData(KS_HTML_PLAIN);
+  check('快手未转义页解析成功', !!ksPlain && ksPlain.found === true, JSON.stringify(ksPlain && ksPlain.noMediaReason));
+  check(
+    '快手视频地址是 mainMvUrls 无水印 mp4',
+    ksPlain && ksPlain.videoUrl === 'https://tymov2.a.kwimgs.com/upic/2024/12/29/22/test_b.mp4?clientCacheKey=3xgqdzu8cnrpmqq_b.mp4&tt=b&di=5751e507&bp=10000',
+    ksPlain && ksPlain.videoUrl
+  );
+  check('快手文案取自 caption', ksPlain && ksPlain.caption === '哥哥我会魔法一人就能变成两 #为自己代言', ksPlain && ksPlain.caption);
+  check('快手作者取自 userName', ksPlain && ksPlain.authorName === '秀妍日记', ksPlain && ksPlain.authorName);
+  check('快手作者 id 取自 userId', ksPlain && ksPlain.authorId === '3795214411', ksPlain && ksPlain.authorId);
+  check(
+    '快手封面取自 coverUrls',
+    ksPlain && ksPlain.coverUrl === 'https://p2.a.yximgs.com/upic/2024/12/29/22/test.jpg?clientCacheKey=3xgqdzu8cnrpmqq.jpg&di=5751e507&bp=10000',
+    ksPlain && ksPlain.coverUrl
+  );
+  check('快手音频取自 audioUrls', ksPlain && ksPlain.audioUrl === 'https://tx2.a.yximgs.com/bs2/ost/test.m4a', ksPlain && ksPlain.audioUrl);
+  check('快手 photoType=VIDEO', ksPlain && ksPlain.photoType === 'VIDEO');
+
+  const ksEscaped = parse.extractKuaishouData(KS_HTML_ESCAPED);
+  check('快手转义页解除转义后解析成功', !!ksEscaped && ksEscaped.found === true);
+  check(
+    '快手转义页视频地址与未转义页一致',
+    ksEscaped && ksEscaped.videoUrl === ksPlain.videoUrl,
+    ksEscaped && ksEscaped.videoUrl
+  );
+  check(
+    '快手转义页文案与未转义页一致',
+    ksEscaped && ksEscaped.caption === ksPlain.caption,
+    ksEscaped && ksEscaped.caption
+  );
+
+  const ksFinished = parse.finishKuaishou(ksPlain, '3xgqdzu8cnrpmqq', 'https://m.gifshow.com/fw/photo/3xgqdzu8cnrpmqq');
+  check('快手 finish 平台是 kuaishou', ksFinished && ksFinished.platform === 'kuaishou');
+  check('快手 finish noteType=video', ksFinished && ksFinished.noteType === 'video');
+  check('快手 finish video.url 是无水印地址', ksFinished && ksFinished.video && ksFinished.video.url === ksPlain.videoUrl);
+  check('快手 finish 标签从文案抠出', ksFinished && ksFinished.tags.length === 1 && ksFinished.tags[0] === '为自己代言', JSON.stringify(ksFinished && ksFinished.tags));
+  check('快手 finish 有音频时 audioNote 为 null', ksFinished && ksFinished.audioUrl === ksPlain.audioUrl && ksFinished.audioNote === null);
+
+  const ksBlocked = parse.extractKuaishouData(KS_BLOCKED_JSON);
+  check('快手反爬页 extract 标记 blocked', !!ksBlocked && ksBlocked.blocked === true && ksBlocked.found === false);
+  const ksAlbum = parse.extractKuaishouData(KS_ALBUM_HTML);
+  check(
+    '快手图集无视频无图片时不编造、标记 images_unsupported',
+    !!ksAlbum && ksAlbum.found === false && ksAlbum.noMediaReason === 'images_unsupported',
+    JSON.stringify(ksAlbum)
+  );
+
+  console.log('--- 哔哩哔哩（纯数据） ---');
+  check('B 站长链提取 BV 号', parse.extractBvidFromUrl('https://www.bilibili.com/video/BV13v411v7Zo') === 'BV13v411v7Zo');
+  check('B 站长链 ?p=2 也能提取 BV 号', parse.extractBvidFromUrl('https://www.bilibili.com/video/BV13v411v7Zo/?p=2') === 'BV13v411v7Zo');
+  check(
+    'B 站分享文案里提取 BV 号',
+    parse.extractBvidFromUrl('【何同学】整理自己的生活 https://www.bilibili.com/video/BV13v411v7Zo') === 'BV13v411v7Zo'
+  );
+  check('b23.tv 短链本身无 BV 号（靠跳转）', parse.extractBvidFromUrl('https://b23.tv/xxxBili') === null);
+  check('av 号链接提不到 BV 号', parse.extractBvidFromUrl('https://www.bilibili.com/video/av123456') === null);
+  check('B 站页面 HTML 里提取 BV 号', parse.extractBvidFromHtml('<a href="/video/BV1toVL64ENg/">x</a>') === 'BV1toVL64ENg');
+  check('B 站页面 "bvid" 字段提取 BV 号', parse.extractBvidFromHtml('{"bvid":"BV13v411v7Zo","aid":1}') === 'BV13v411v7Zo');
+  check('B 站清晰度 64 是 720P 高清', parse.bilibiliQualityLabel(64) === '720P 高清');
+  check('B 站清晰度 80 是 1080P 全高清', parse.bilibiliQualityLabel(80) === '1080P 全高清');
+  check('B 站未知 qn 回落成数字 P', parse.bilibiliQualityLabel(999) === '999P');
+
+  const bili2p = parse.parseBilibiliViewData(BILI_VIEW_2P, 'BV13v411v7Zo', 'https://www.bilibili.com/video/BV13v411v7Zo', 1);
+  check('B 站 view 解析成功', !!bili2p && bili2p.ok === true, JSON.stringify(bili2p && bili2p.error));
+  check('B 站 view 平台是 bilibili', bili2p && bili2p.platform === 'bilibili');
+  check('B 站 view noteType=video', bili2p && bili2p.noteType === 'video');
+  check('B 站 view 标题是何同学', bili2p && bili2p.title === '【何同学】整理自己的生活（P2附库克采访）', bili2p && bili2p.title);
+  check('B 站 view UP 主是老师好我叫何同学', bili2p && bili2p.author.name === '老师好我叫何同学');
+  check(
+    'B 站 view 封面 http 升级成 https',
+    bili2p && bili2p.coverUrl === 'https://i2.hdslb.com/bfs/archive/c1fc748d3e30811ff2f0d4f2d7a77fb562966.jpg',
+    bili2p && bili2p.coverUrl
+  );
+  check('B 站 view 分 P 列表 2 个', bili2p && bili2p.parts.length === 2);
+  check('B 站 view 默认选 P1', bili2p && bili2p.part.page === 1 && bili2p.part.cid === 299328303, JSON.stringify(bili2p && bili2p.part));
+  check(
+    'B 站 view 指定 ?p=2 选 P2',
+    (() => {
+      const r = parse.parseBilibiliViewData(BILI_VIEW_2P, 'BV13v411v7Zo', 'https://www.bilibili.com/video/BV13v411v7Zo', 2);
+      return r && r.part.page === 2 && r.part.cid === 299329375;
+    })()
+  );
+  check('B 站 pickPart 越界取最后一 P', parse.pickBilibiliPart(bili2p.parts, 99).page === 2);
+  check('B 站 pickPart 第 0 页取第 1P', parse.pickBilibiliPart(bili2p.parts, 0).page === 1);
+  check('B 站 view 总时长 1663 秒', bili2p && bili2p.duration === 1663);
+  check('B 站 view 无图片、无标签', bili2p && bili2p.images.length === 0 && bili2p.tags.length === 0);
+  check('B 站 view 直链有效期提示已写', bili2p && typeof bili2p.videoNote === 'string' && bili2p.videoNote.indexOf('25 分钟') !== -1);
+
+  const bili412 = parse.parseBilibiliViewData(BILI_VIEW_412, 'BV13v411v7Zo', '', 1);
+  check('B 站 view -412 标被拦 bili_blocked', !!bili412 && bili412.ok === false && bili412.errorCode === 'bili_blocked');
+  const bili400 = parse.parseBilibiliViewData(BILI_VIEW_400, 'BV13v411v7Zo', '', 1);
+  check('B 站 view -400 标可重试 bili_retryable', !!bili400 && bili400.ok === false && bili400.errorCode === 'bili_retryable');
+  const bili404 = parse.parseBilibiliViewData(BILI_VIEW_404, 'BV13v411v7Zo', '', 1);
+  check('B 站 view -404 标 note_unavailable', !!bili404 && bili404.ok === false && bili404.errorCode === 'note_unavailable');
+  check('B 站 view 非 JSON 返回标被拦', parse.parseBilibiliViewData(null, 'BV13v411v7Zo', '', 1).errorCode === 'bili_blocked');
+
+  const biliPage = parse.parseBilibiliPageData(BILI_STATE_2P, 'BV13v411v7Zo', 'https://www.bilibili.com/video/BV13v411v7Zo', 1);
+  check('B 站页面兜底解析成功', !!biliPage && biliPage.ok === true && biliPage.title === '【何同学】整理自己的生活（P2附库克采访）');
+  check('B 站页面兜底分 P 列表 2 个', biliPage && biliPage.parts.length === 2 && biliPage.parts[1].cid === 299329375);
+  check('B 站页面无 videoData 时明确失败', parse.parseBilibiliPageData({}, 'BV13v411v7Zo', '', 1).ok === false);
+
+  const biliStream64 = parse.parseBilibiliPlayurlData(BILI_PLAYURL_64);
+  check('B 站 playurl 单文件 MP4 解析成功', !!biliStream64 && biliStream64.ok === true, JSON.stringify(biliStream64));
+  check(
+    'B 站 playurl 取 size 最大的 durl',
+    biliStream64 && biliStream64.videoUrl === 'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/59/16/38728761659/38728761659-1-192.mp4?e=ig8euxZM2rNcNbRahbdVhwdlhWu',
+    biliStream64 && biliStream64.videoUrl
+  );
+  check('B 站 playurl 实际清晰度 720P（qn=64）', biliStream64 && biliStream64.quality === 64 && biliStream64.qualityLabel === '720P 高清');
+  check('B 站 playurl 单文件不是 DASH', biliStream64 && biliStream64.dashAvailable === false);
+
+  const biliStream80 = parse.parseBilibiliPlayurlData(BILI_PLAYURL_80);
+  check('B 站 playurl P2 实际清晰度 1080P（qn=80）', biliStream80 && biliStream80.quality === 80 && biliStream80.qualityLabel === '1080P 全高清');
+
+  const biliDash = parse.parseBilibiliPlayurlData(BILI_PLAYURL_DASH);
+  check(
+    'B 站 playurl 只有 DASH 时 videoUrl 为 null、dashAvailable 为 true',
+    !!biliDash && biliDash.ok === true && biliDash.videoUrl === null && biliDash.dashAvailable === true
+  );
+  check(
+    'B 站 DASH 音频按 bandwidth 最大挑',
+    biliDash && biliDash.dashAudioUrl === 'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/audio30280.m4a',
+    biliDash && biliDash.dashAudioUrl
+  );
+  check('B 站 playurl 无 durl 无 dash 时明确失败', parse.parseBilibiliPlayurlData({ code: 0, data: { quality: 64 } }).ok === false);
+  check('B 站 playurl -404 标 note_unavailable', parse.parseBilibiliPlayurlData(BILI_VIEW_404).errorCode === 'note_unavailable');
+
+  const biliFin64 = parse.finishBilibili(bili2p, biliStream64);
+  check('B 站 finish 视频地址是单文件 MP4', biliFin64 && biliFin64.video && biliFin64.video.url === biliStream64.videoUrl);
+  check(
+    'B 站 finish 720P 时 qualityNote 写明匿名上限',
+    biliFin64 && typeof biliFin64.qualityNote === 'string' && biliFin64.qualityNote.indexOf('720P') !== -1,
+    biliFin64 && biliFin64.qualityNote
+  );
+  check('B 站 finish 音频在视频里、无需单独下载', biliFin64 && biliFin64.audioUrl === null && biliFin64.audioNote.indexOf('音画已合一') !== -1);
+  const biliFin80 = parse.finishBilibili(bili2p, biliStream80);
+  check('B 站 finish 1080P 时 qualityNote 为 null', biliFin80 && biliFin80.qualityNote === null);
+  const biliFinDash = parse.finishBilibili(bili2p, biliDash);
+  check(
+    'B 站 finish DASH 时 video 为 null、提示写明暂不支持合并',
+    biliFinDash && biliFinDash.video === null && biliFinDash.videoNote.indexOf('DASH') !== -1 && biliFinDash.videoNote.indexOf('暂不支持合并') !== -1
+  );
+  check('B 站 finish DASH 时音频轨保留', biliFinDash && biliFinDash.audioUrl === biliDash.dashAudioUrl);
+
+  console.log('--- 微博（纯数据） ---');
+  check('微博 bid→mid：PnoNfF9Be → 5155768539808352', parse.weiboBidToMid('PnoNfF9Be') === '5155768539808352', parse.weiboBidToMid('PnoNfF9Be'));
+  check('微博 bid→mid：PnoNfF9Bi → 5155768539808356', parse.weiboBidToMid('PnoNfF9Bi') === '5155768539808356', parse.weiboBidToMid('PnoNfF9Bi'));
+  check('微博 bid→mid：单字符 1 → 1', parse.weiboBidToMid('1') === '1');
+  check('微博 bid→mid：非法字符返回 null', parse.weiboBidToMid('Pno!') === null);
+  check('微博 bid→mid：空串返回 null', parse.weiboBidToMid('') === null);
+  check('微博识别 weibo.com 链接', parse.isWeiboUrl('https://weibo.com/1234567890/PnoNfF9Be') === true);
+  check('微博识别 m.weibo.cn 链接', parse.isWeiboUrl('https://m.weibo.cn/status/5155768539808352') === true);
+  check('微博识别 video.weibo.com 链接', parse.isWeiboUrl('https://video.weibo.com/show?fid=1034:abc123') === true);
+  check('微博识别 t.cn 短链', parse.isWeiboUrl('https://t.cn/A6kXyZ123') === true);
+  check('微博识别 mapp fx 链接', parse.isWeiboUrl('https://mapp.api.weibo.cn/fx/abc123.html') === true);
+  check('抖音链接不认成微博', parse.isWeiboUrl('https://v.douyin.com/P8U6fPHgRn8/') === false);
+  check(
+    '微博 weibo.com/<uid>/<bid> 提取 bid',
+    JSON.stringify(parse.extractWeiboIdFromUrl('https://weibo.com/1234567890/PnoNfF9Be')) === JSON.stringify({ kind: 'bid', id: 'PnoNfF9Be' }),
+    JSON.stringify(parse.extractWeiboIdFromUrl('https://weibo.com/1234567890/PnoNfF9Be'))
+  );
+  check(
+    '微博 m.weibo.cn/status/<mid> 提取 mid',
+    JSON.stringify(parse.extractWeiboIdFromUrl('https://m.weibo.cn/status/5155768539808352')) === JSON.stringify({ kind: 'mid', id: '5155768539808352' })
+  );
+  check(
+    '微博 video.weibo.com/show?fid= 提取 fid',
+    JSON.stringify(parse.extractWeiboIdFromUrl('https://video.weibo.com/show?fid=1034:abc123')) === JSON.stringify({ kind: 'fid', id: '1034:abc123' })
+  );
+  check(
+    '微博 t.cn 识别为 redirect（需跳转归一）',
+    JSON.stringify(parse.extractWeiboIdFromUrl('https://t.cn/A6kXyZ123')) === JSON.stringify({ kind: 'redirect', id: '' })
+  );
+  check(
+    '微博 mapp fx 识别为 redirect（需跳转归一）',
+    JSON.stringify(parse.extractWeiboIdFromUrl('https://mapp.api.weibo.cn/fx/abc123.html')) === JSON.stringify({ kind: 'redirect', id: '' })
+  );
+  check('微博 weibo.com/<uid>/home 不认成帖子', parse.extractWeiboIdFromUrl('https://weibo.com/1234567890/home') === null);
+  check('微博非微博链接返回 null', parse.extractWeiboIdFromUrl('https://www.baidu.com/s?wd=test') === null);
+  check(
+    '微博 stripWeiboHtml：<br> 换行、去标签、解实体',
+    parse.stripWeiboHtml('第一行<br>第二行 &amp; &lt;tag&gt;') === '第一行\n第二行 & <tag>',
+    parse.stripWeiboHtml('第一行<br>第二行 &amp; &lt;tag&gt;')
+  );
+  check(
+    '微博 stripWeiboHtml：链接标签只留文字',
+    parse.stripWeiboHtml('<a href="x">#话题#</a>内容') === '#话题#内容'
+  );
+  check(
+    '微博话题提取 #公园# #散步',
+    JSON.stringify(parse.extractWeiboTags('#公园# 去散步 #散步')) === JSON.stringify(['公园', '散步']),
+    JSON.stringify(parse.extractWeiboTags('#公园# 去散步 #散步'))
+  );
+  check('微博无话题时标签为空', parse.extractWeiboTags('没有话题').length === 0);
+  check('微博话题去重', parse.extractWeiboTags('#a #a#').length === 1);
+
+  const wbVideoPriority = parse.weiboVideoFromPageInfo({
+    type: 'video',
+    media_info: { mp4_ld_mp4: 'https://f.video.weibocdn.com/ld.mp4', stream_url: 'https://f.video.weibocdn.com/stream.mp4' },
+    urls: { mp4_720p_mp4: 'https://f.video.weibocdn.com/720p.mp4' },
+  });
+  check(
+    '微博视频优先级：有 720p 键时先取 mp4_720p_mp4',
+    !!wbVideoPriority && wbVideoPriority.url === 'https://f.video.weibocdn.com/720p.mp4' && wbVideoPriority.qualityLabel === '720P' && wbVideoPriority.sourceKey === 'mp4_720p_mp4',
+    JSON.stringify(wbVideoPriority)
+  );
+  check(
+    '微博视频优先级：只有 stream_url_hd 时取它、标高清',
+    (() => {
+      const v = parse.weiboVideoFromPageInfo({ type: 'video', media_info: { stream_url_hd: 'https://f.video.weibocdn.com/hd.mp4' }, urls: {} });
+      return v && v.url === 'https://f.video.weibocdn.com/hd.mp4' && v.qualityLabel === '高清' && v.sourceKey === 'stream_url_hd';
+    })()
+  );
+  check(
+    '微博视频优先级：只有 mp4_hd_mp4 时取它、标高清',
+    (() => {
+      const v = parse.weiboVideoFromPageInfo({ type: 'video', media_info: { mp4_hd_mp4: 'https://f.video.weibocdn.com/hd2.mp4' } });
+      return v && v.url === 'https://f.video.weibocdn.com/hd2.mp4' && v.qualityLabel === '高清';
+    })()
+  );
+  check(
+    '微博视频优先级：只有 stream_url 时取它、标标清',
+    (() => {
+      const v = parse.weiboVideoFromPageInfo({ type: 'video', media_info: { stream_url: 'https://f.video.weibocdn.com/s.mp4' } });
+      return v && v.url === 'https://f.video.weibocdn.com/s.mp4' && v.qualityLabel === '标清';
+    })()
+  );
+  check(
+    '微博视频优先级：只有 mp4_ld_mp4 时取它、标流畅',
+    (() => {
+      const v = parse.weiboVideoFromPageInfo({ type: 'video', media_info: { mp4_ld_mp4: 'https://f.video.weibocdn.com/ld.mp4' } });
+      return v && v.url === 'https://f.video.weibocdn.com/ld.mp4' && v.qualityLabel === '流畅';
+    })()
+  );
+  check('微博视频优先级：type 不是 video 时返回 null', parse.weiboVideoFromPageInfo({ type: 'image', media_info: { stream_url: 'https://x.mp4' } }) === null);
+  check('微博视频优先级：page_info 为空返回 null', parse.weiboVideoFromPageInfo(null) === null);
+
+  const wbText = parse.parseWeiboShowData(WB_SHOW_TEXT);
+  check('微博 show 解析成功', !!wbText && wbText.ok === true, JSON.stringify(wbText && wbText.error));
+  check('微博 show 文案取 raw_text', wbText && wbText.mblog.body === '今天天气很好，去公园走了走 #公园 #散步', wbText && wbText.mblog.body);
+  check('微博 show 作者是测试博主', wbText && wbText.mblog.authorName === '测试博主');
+  check('微博 show 作者 id 取 idstr', wbText && wbText.mblog.authorId === '1234567890');
+  check(
+    '微博 show 九宫格 3 张、large.url、标 original、宽高取 large.geo',
+    wbText &&
+      wbText.mblog.images.length === 3 &&
+      wbText.mblog.images[0].url === 'https://wx1.sinaimg.cn/large/pid1.jpg' &&
+      wbText.mblog.images[0].quality === 'original' &&
+      wbText.mblog.images[0].originalUrl === 'https://wx1.sinaimg.cn/large/pid1.jpg' &&
+      wbText.mblog.images[0].width === 1320 &&
+      wbText.mblog.images[0].height === 990,
+    JSON.stringify(wbText && wbText.mblog.images[0])
+  );
+  check('微博 show 标签含 公园 与 散步', wbText && wbText.mblog.tags.indexOf('公园') !== -1 && wbText.mblog.tags.indexOf('散步') !== -1, JSON.stringify(wbText && wbText.mblog.tags));
+  check('微博 show picNum=3、非长文', wbText && wbText.mblog.picNum === 3 && wbText.mblog.isLongText === false);
+  check('微博 show 无视频时 video 为 null', wbText && wbText.mblog.video === null);
+
+  const wbTextFallback = parse.parseWeiboShowData({
+    ok: 1,
+    data: { text: '带<a href="#">链接</a>的<br>文案', user: { screen_name: 'x' } },
+  });
+  check(
+    '微博 show 无 raw_text 时用 text 去标签',
+    wbTextFallback && wbTextFallback.mblog.body === '带链接的\n文案',
+    wbTextFallback && wbTextFallback.mblog.body
+  );
+  const wbShowGone = parse.parseWeiboShowData({ ok: 0, msg: '微博不存在' });
+  check('微博 show ok:0 且 msg 含不存在时标 note_unavailable', !!wbShowGone && wbShowGone.ok === false && wbShowGone.errorCode === 'note_unavailable');
+  check('微博 show 非 JSON 返回标 weibo_error', parse.parseWeiboShowData(null).errorCode === 'weibo_error');
+  check(
+    '微博 show data 里无文案时明确失败',
+    parse.parseWeiboShowData({ ok: 1, data: { user: {} } }).ok === false
+  );
+
+  const wbRetweet = parse.parseWeiboMblog(WB_SHOW_RETWEET.data, 0);
+  check(
+    '微博转发帖正文含自己文案 + 转发 @原作者：原帖文案',
+    !!wbRetweet && wbRetweet.body === '转一个\n\n转发 @原作者：原帖内容 #原帖',
+    wbRetweet && wbRetweet.body
+  );
+  check('微博转发帖作者是转发者', wbRetweet && wbRetweet.authorName === '转发者');
+  check('微博转发帖无图时用原帖的图', wbRetweet && wbRetweet.images.length === 1 && wbRetweet.images[0].url === 'https://wx1.sinaimg.cn/large/pid9.jpg');
+  check('微博转发帖无视频时用原帖的视频', wbRetweet && wbRetweet.video && wbRetweet.video.url === 'https://f.video.weibocdn.com/rt.mp4');
+  check('微博转发帖 retweeted 为 true', wbRetweet && wbRetweet.retweeted === true);
+  check('微博转发帖标签从合并后文案抠出', wbRetweet && wbRetweet.tags.indexOf('原帖') !== -1);
+
+  const wbMinfo = parse.parseWeiboMblog(WB_MINFO, 0);
+  check(
+    '微博 pics 为空时用 pic_infos[].large.url 补图',
+    !!wbMinfo && wbMinfo.images.length === 2 && wbMinfo.images[0].url === 'https://wx2.sinaimg.cn/large/pidA.jpg',
+    JSON.stringify(wbMinfo && wbMinfo.images)
+  );
+
+  check('微博 extend 取 longTextContent', parse.parseWeiboExtendData(WB_EXTEND_VIDEO) === '一段视频，这是完整长文案，比截断的 raw_text 更长 #视频');
+  check('微博 extend 无长文时返回 null', parse.parseWeiboExtendData({ ok: 1, data: {} }) === null);
+
+  const wbAjax = parse.parseWeiboAjaxData(WB_AJAX_VIDEO);
+  check(
+    '微博 ajax 高清取 playback_list 里最大的 mp4（1080P）',
+    !!wbAjax && wbAjax.url === 'https://f.video.weibocdn.com/1080p_hd.mp4' && wbAjax.qualityLabel === '1080P' && wbAjax.height === 1080,
+    JSON.stringify(wbAjax)
+  );
+  check('微博 ajax 过滤掉 m3u8（只留 video/mp4）', !!wbAjax && wbAjax.url.indexOf('.m3u8') === -1);
+  check('微博 ajax 无 playback_list 时返回 null', parse.parseWeiboAjaxData({ ok: 1, data: { page_info: { media_info: {} } } }) === null);
+  check('微博 ajax 非 JSON 时返回 null', parse.parseWeiboAjaxData(null) === null);
+
+  const wbVisitor = parse.parseWeiboVisitorResponse(WB_VISITOR_JSONP);
+  check(
+    '微博访客 JSONP 解析出 sub/subp',
+    !!wbVisitor && wbVisitor.sub === '_2A1234567890' && wbVisitor.subp === '0033abc-def',
+    JSON.stringify(wbVisitor)
+  );
+  const wbTid = parse.parseWeiboVisitorResponse(WB_GEN_TID);
+  check('微博 genvisitor 解析出 tid', !!wbTid && wbTid.tid === 'TID123456', JSON.stringify(wbTid));
+  check('微博访客返回垃圾时返回 null', parse.parseWeiboVisitorResponse('not json at all') === null);
+  check('微博访客 Cookie 拼成 SUB=…; SUBP=…', parse.weiboVisitorCookie({ sub: 'S', subp: 'P' }) === 'SUB=S; SUBP=P');
+  check('微博访客 Cookie 无 subp 时只有 SUB', parse.weiboVisitorCookie({ sub: 'S' }) === 'SUB=S');
+  check('微博访客 Cookie 无 sub 时为空串', parse.weiboVisitorCookie(null) === '');
+
+  const wbMain720 = { url: 'https://f.video.weibocdn.com/720p.mp4', qualityLabel: '720P', sourceKey: 'mp4_720p_mp4', height: 720 };
+  const wbHd1080 = { url: 'https://f.video.weibocdn.com/1080p_hd.mp4', qualityLabel: '1080P', height: 1080 };
+  const wbHd720 = { url: 'https://f.video.weibocdn.com/720p_hd.mp4', qualityLabel: '720P', height: 720 };
+  check(
+    '微博高清更清晰时替换主路线视频',
+    parse.weiboPickBetterVideo(wbMain720, wbHd1080).url === 'https://f.video.weibocdn.com/1080p_hd.mp4'
+  );
+  check(
+    '微博高清不高时保留主路线视频',
+    parse.weiboPickBetterVideo(wbMain720, wbHd720).url === 'https://f.video.weibocdn.com/720p.mp4'
+  );
+  check(
+    '微博主路线是 stream_url_hd（高度未知）且高清只有 720P 时保留主路线',
+    parse.weiboPickBetterVideo({ url: 'https://x/hd.mp4', qualityLabel: '高清', sourceKey: 'stream_url_hd', height: null }, wbHd720).url === 'https://x/hd.mp4'
+  );
+  check(
+    '微博主路线无视频时直接用高清',
+    parse.weiboPickBetterVideo(null, wbHd1080).url === 'https://f.video.weibocdn.com/1080p_hd.mp4'
+  );
+
+  check(
+    '微博 fid 兜底：播放页里优先取含 720 的 mp4',
+    parse.weiboFindMp4InHtml('<video src="https://f.video.weibocdn.com/a.mp4"></video><a href="https://f.video.weibocdn.com/b720.mp4">x</a>') === 'https://f.video.weibocdn.com/b720.mp4'
+  );
+  check('微博 fid 兜底：无 mp4 时返回 null', parse.weiboFindMp4InHtml('<html>no video</html>') === null);
+
+  const wbFinLow = parse.finishWeibo(
+    { body: 'x', authorName: 'a', authorAvatar: '', authorId: '', images: [], video: wbMain720, coverUrl: null, tags: [] },
+    '5155768539808356',
+    'https://m.weibo.cn/status/5155768539808356',
+    { hdFailed: true }
+  );
+  check('微博 finish 平台是 weibo、noteType=video', wbFinLow && wbFinLow.platform === 'weibo' && wbFinLow.noteType === 'video');
+  check('微博 finish 视频带 qualityLabel 720P', wbFinLow && wbFinLow.video && wbFinLow.video.qualityLabel === '720P');
+  check(
+    '微博 finish 主路线 ≤720p 且高清失败时 videoNote 如实说明',
+    wbFinLow && typeof wbFinLow.videoNote === 'string' && wbFinLow.videoNote.indexOf('≤720P') !== -1,
+    wbFinLow && wbFinLow.videoNote
+  );
+  check('微博 finish 有视频时 audioNote 说明音频在视频里', wbFinLow && wbFinLow.audioUrl === null && wbFinLow.audioNote.indexOf('视频本身带声音') !== -1);
+  const wbFinHd = parse.finishWeibo(
+    { body: 'x', authorName: 'a', authorAvatar: '', authorId: '', images: [], video: { url: 'https://x/hd.mp4', qualityLabel: '高清', sourceKey: 'stream_url_hd', height: null }, coverUrl: null, tags: [] },
+    '1',
+    '',
+    { hdFailed: true }
+  );
+  check('微博 finish 主路线已是高清键时不写 ≤720P 提示', wbFinHd && wbFinHd.videoNote === null);
+
   console.log('--- 全流程（mock wx.request） ---');
   const douyinFlow = await parse.parseNote('https://v.douyin.com/P8U6fPHgRn8/');
   check(
@@ -337,6 +1197,211 @@ async function main() {
     xhsFlow && JSON.stringify(xhsFlow.images[1])
   );
 
+  console.log('--- 全流程：快手（mock wx.request） ---');
+  const ksShortFlow = await parse.parseNote('https://v.kuaishou.com/KuPc5nPF');
+  check(
+    '全流程：快手短链直连解析成功（转义页）',
+    !!ksShortFlow && ksShortFlow.ok === true && ksShortFlow.platform === 'kuaishou' && ksShortFlow.noteType === 'video',
+    JSON.stringify(ksShortFlow && (ksShortFlow.error || ksShortFlow))
+  );
+  check(
+    '全流程：快手短链视频地址是无水印 mp4',
+    ksShortFlow && ksShortFlow.video && ksShortFlow.video.url.indexOf('tymov2.a.kwimgs.com') !== -1 && ksShortFlow.video.url.indexOf('.mp4') !== -1,
+    ksShortFlow && ksShortFlow.video && ksShortFlow.video.url
+  );
+  check('全流程：快手短链作者是秀妍日记', ksShortFlow && ksShortFlow.author.name === '秀妍日记');
+  check(
+    '全流程：快手短链文案含 caption',
+    ksShortFlow && ksShortFlow.body === '哥哥我会魔法一人就能变成两 #为自己代言',
+    ksShortFlow && ksShortFlow.body
+  );
+  check(
+    '全流程：快手短链封面与音频都拿到',
+    ksShortFlow && !!ksShortFlow.coverUrl && ksShortFlow.coverUrl.indexOf('yximgs.com') !== -1 && ksShortFlow.audioUrl === 'https://tx2.a.yximgs.com/bs2/ost/test.m4a',
+    JSON.stringify(ksShortFlow && { coverUrl: ksShortFlow.coverUrl, audioUrl: ksShortFlow.audioUrl })
+  );
+
+  const ksIdFlow = await parse.parseNote('https://www.kuaishou.com/short-video/3xgqdzu8cnrpmqq');
+  check(
+    '全流程：快手 short-video 链接经 m.gifshow.com 分享页解析成功',
+    !!ksIdFlow && ksIdFlow.ok === true && ksIdFlow.platform === 'kuaishou' && ksIdFlow.video && !!ksIdFlow.video.url,
+    JSON.stringify(ksIdFlow && (ksIdFlow.error || ksIdFlow))
+  );
+
+  const ksFLinkFlow = await parse.parseNote('https://www.kuaishou.com/f/AbCdEfGh');
+  check(
+    '全流程：快手 /f/ 长链直连解析成功',
+    !!ksFLinkFlow && ksFLinkFlow.ok === true && ksFLinkFlow.platform === 'kuaishou' && ksFLinkFlow.noteType === 'video',
+    JSON.stringify(ksFLinkFlow && (ksFLinkFlow.error || ksFLinkFlow))
+  );
+
+  const ksBlockedFlow = await parse.parseNote('https://m.gifshow.com/fw/photo/blockedid');
+  check(
+    '全流程：快手反爬页明确失败 errorCode=blocked',
+    !!ksBlockedFlow && ksBlockedFlow.ok === false && ksBlockedFlow.errorCode === 'blocked',
+    JSON.stringify(ksBlockedFlow)
+  );
+
+  const ksAlbumFlow = await parse.parseNote('https://www.kuaishou.com/short-video/albumid1');
+  check(
+    '全流程：快手图集明确提示“该作品图片暂不支持”',
+    !!ksAlbumFlow && ksAlbumFlow.ok === false && ksAlbumFlow.errorCode === 'images_unsupported' && ksAlbumFlow.error.indexOf('该作品图片暂不支持') !== -1,
+    JSON.stringify(ksAlbumFlow)
+  );
+
+  console.log('--- 全流程：哔哩哔哩（mock wx.request） ---');
+  const biliFlow = await parse.parseNote('https://www.bilibili.com/video/BV13v411v7Zo');
+  check(
+    '全流程：B 站 view 被 -412 后走页面兜底解析成功',
+    !!biliFlow && biliFlow.ok === true && biliFlow.platform === 'bilibili' && biliFlow.noteType === 'video',
+    JSON.stringify(biliFlow && (biliFlow.error || biliFlow))
+  );
+  check(
+    '全流程：B 站分 P 列表 2 个、默认 P1',
+    biliFlow && biliFlow.parts.length === 2 && biliFlow.part.page === 1 && biliFlow.part.cid === 299328303,
+    JSON.stringify(biliFlow && biliFlow.parts)
+  );
+  check(
+    '全流程：B 站视频是单文件 MP4（bilivideo 直链）',
+    biliFlow && biliFlow.video && biliFlow.video.url.indexOf('bilivideo.com') !== -1 && biliFlow.video.url.indexOf('.mp4') !== -1,
+    biliFlow && biliFlow.video && biliFlow.video.url
+  );
+  check(
+    '全流程：B 站匿名实际清晰度 720P',
+    biliFlow && biliFlow.video && biliFlow.video.quality === 64 && biliFlow.video.qualityLabel === '720P 高清'
+  );
+  check(
+    '全流程：B 站 UP 主与简介都拿到',
+    biliFlow && biliFlow.author.name === '老师好我叫何同学' && biliFlow.body.indexOf('库克') !== -1,
+    JSON.stringify(biliFlow && { author: biliFlow.author, body: biliFlow.body })
+  );
+  check('全流程：B 站封面是 https', biliFlow && biliFlow.coverUrl.indexOf('https://') === 0);
+
+  const biliP2Flow = await parse.parseNote('https://www.bilibili.com/video/BV13v411v7Zo/?p=2');
+  check(
+    '全流程：B 站 ?p=2 选到 P2 且取到 P2 的流',
+    !!biliP2Flow && biliP2Flow.ok === true && biliP2Flow.part.page === 2 && biliP2Flow.part.cid === 299329375 && !!biliP2Flow.video,
+    JSON.stringify(biliP2Flow && (biliP2Flow.error || biliP2Flow.part))
+  );
+  check('全流程：B 站 P2 实际清晰度 1080P', biliP2Flow && biliP2Flow.video && biliP2Flow.video.quality === 80);
+
+  const biliViewFlow = await parse.parseNote('https://www.bilibili.com/video/BV1toVL64ENg');
+  check(
+    '全流程：B 站 view 接口正常时直接走 view 解析成功',
+    !!biliViewFlow && biliViewFlow.ok === true && biliViewFlow.title === '无语了，这傻大橘，不想养就说啊！' && biliViewFlow.author.name === '孤行天下影相随',
+    JSON.stringify(biliViewFlow && (biliViewFlow.error || biliViewFlow))
+  );
+
+  const biliShortFlow = await parse.parseNote('https://b23.tv/xxxBili');
+  check(
+    '全流程：B 站 b23.tv 短链经跳转页解析成功',
+    !!biliShortFlow && biliShortFlow.ok === true && biliShortFlow.platform === 'bilibili' && biliShortFlow.noteId === 'BV13v411v7Zo',
+    JSON.stringify(biliShortFlow && (biliShortFlow.error || biliShortFlow))
+  );
+
+  const biliAvFlow = await parse.parseNote('https://www.bilibili.com/video/av123456');
+  check('全流程：B 站 av 号链接返回 bad_link', !!biliAvFlow && biliAvFlow.ok === false && biliAvFlow.errorCode === 'bad_link');
+
+  const biliBadFlow = await parse.parseNote('https://www.bilibili.com/video/BV1xxxxxxxxx');
+  check(
+    '全流程：B 站未知 BV 号明确失败 bili_blocked',
+    !!biliBadFlow && biliBadFlow.ok === false && biliBadFlow.errorCode === 'bili_blocked',
+    JSON.stringify(biliBadFlow)
+  );
+
+  console.log('--- 全流程：微博（mock wx.request） ---');
+  const wbTextFlow = await parse.parseNote('https://m.weibo.cn/status/5155768539808352');
+  check(
+    '全流程：微博图文直连解析成功',
+    !!wbTextFlow && wbTextFlow.ok === true && wbTextFlow.platform === 'weibo' && wbTextFlow.noteType === 'image',
+    JSON.stringify(wbTextFlow && (wbTextFlow.error || wbTextFlow))
+  );
+  check('全流程：微博图文作者是测试博主', wbTextFlow && wbTextFlow.author.name === '测试博主');
+  check(
+    '全流程：微博图文 3 张原图（large.url）',
+    wbTextFlow && wbTextFlow.images.length === 3 && wbTextFlow.images.every((im) => im.quality === 'original' && im.url.indexOf('sinaimg.cn/large/') !== -1),
+    JSON.stringify(wbTextFlow && wbTextFlow.images)
+  );
+  check(
+    '全流程：微博图文文案与标签都拿到',
+    wbTextFlow && wbTextFlow.body === '今天天气很好，去公园走了走 #公园 #散步' && wbTextFlow.tags.indexOf('公园') !== -1,
+    JSON.stringify(wbTextFlow && { body: wbTextFlow.body, tags: wbTextFlow.tags })
+  );
+  check('全流程：微博图文封面是第 1 张原图', wbTextFlow && wbTextFlow.coverUrl === 'https://wx1.sinaimg.cn/large/pid1.jpg');
+  check('全流程：微博图文无视频、无独立音频', wbTextFlow && wbTextFlow.video === null && wbTextFlow.audioUrl === null);
+
+  const wbBidFlow = await parse.parseNote('https://weibo.com/1234567890/PnoNfF9Be');
+  check(
+    '全流程：微博 weibo.com/<uid>/<bid> 经 bid→mid 解析成功',
+    !!wbBidFlow && wbBidFlow.ok === true && wbBidFlow.noteId === '5155768539808352' && wbBidFlow.author.name === '测试博主',
+    JSON.stringify(wbBidFlow && (wbBidFlow.error || wbBidFlow))
+  );
+
+  const wbVideoFlow = await parse.parseNote('https://m.weibo.cn/status/5155768539808356');
+  check(
+    '全流程：微博视频帖解析成功',
+    !!wbVideoFlow && wbVideoFlow.ok === true && wbVideoFlow.platform === 'weibo' && wbVideoFlow.noteType === 'video',
+    JSON.stringify(wbVideoFlow && (wbVideoFlow.error || wbVideoFlow))
+  );
+  check(
+    '全流程：微博视频主路线 720p 被高清 1080P 替换',
+    wbVideoFlow && wbVideoFlow.video && wbVideoFlow.video.url === 'https://f.video.weibocdn.com/1080p_hd.mp4' && wbVideoFlow.video.qualityLabel === '1080P',
+    JSON.stringify(wbVideoFlow && wbVideoFlow.video)
+  );
+  check(
+    '全流程：微博视频长文已补 extend 全文',
+    wbVideoFlow && wbVideoFlow.body === '一段视频，这是完整长文案，比截断的 raw_text 更长 #视频',
+    wbVideoFlow && wbVideoFlow.body
+  );
+  check('全流程：微博视频封面是 page_pic', wbVideoFlow && wbVideoFlow.coverUrl === 'https://wx1.sinaimg.cn/large/cover1.jpg');
+  check('全流程：微博视频高清拿到时不写 ≤720P 提示', wbVideoFlow && wbVideoFlow.videoNote === null);
+
+  const wbManyFlow = await parse.parseNote('https://m.weibo.cn/status/5155768539808355');
+  check(
+    '全流程：微博 >9 图重调后拿到全量 12 张',
+    !!wbManyFlow && wbManyFlow.ok === true && wbManyFlow.images.length === 12,
+    JSON.stringify(wbManyFlow && (wbManyFlow.error || (wbManyFlow.images && wbManyFlow.images.length)))
+  );
+
+  const wb302Flow = await parse.parseNote('https://m.weibo.cn/status/5155768539808353');
+  check(
+    '全流程：微博第 1 次 show 302 后刷新访客重试成功',
+    !!wb302Flow && wb302Flow.ok === true && wb302Flow.platform === 'weibo' && wb302Flow.author.name === '简单博主',
+    JSON.stringify(wb302Flow && (wb302Flow.error || wb302Flow))
+  );
+
+  const wb418Flow = await parse.parseNote('https://m.weibo.cn/status/5155768539808354');
+  check(
+    '全流程：微博第 1 次 show 418 后退避重试成功',
+    !!wb418Flow && wb418Flow.ok === true && wb418Flow.platform === 'weibo' && wb418Flow.author.name === '简单博主',
+    JSON.stringify(wb418Flow && (wb418Flow.error || wb418Flow))
+  );
+
+  const wbTcnFlow = await parse.parseNote('https://t.cn/A6kXyZ123');
+  check(
+    '全流程：微博 t.cn 短链从跳转后页面找到帖子 id 并解析成功',
+    !!wbTcnFlow && wbTcnFlow.ok === true && wbTcnFlow.noteId === '5155768539808352',
+    JSON.stringify(wbTcnFlow && (wbTcnFlow.error || wbTcnFlow))
+  );
+
+  const wbMappFlow = await parse.parseNote('https://mapp.api.weibo.cn/fx/abc123.html');
+  check(
+    '全流程：微博 mapp fx 链接从跳转后页面找到帖子 id 并解析成功',
+    !!wbMappFlow && wbMappFlow.ok === true && wbMappFlow.noteId === '5155768539808352',
+    JSON.stringify(wbMappFlow && (wbMappFlow.error || wbMappFlow))
+  );
+
+  const wbFidFlow = await parse.parseNote('https://video.weibo.com/show?fid=1034:abc123');
+  check(
+    '全流程：微博 fid 播放页兜底拿到直链 mp4',
+    !!wbFidFlow && wbFidFlow.ok === true && wbFidFlow.video && wbFidFlow.video.url === 'https://f.video.weibocdn.com/fid720.mp4',
+    JSON.stringify(wbFidFlow && (wbFidFlow.error || wbFidFlow))
+  );
+  check('全流程：微博 fid 兜底 noteId 标 fid:', wbFidFlow && wbFidFlow.noteId === 'fid:1034:abc123');
+
+  const wbBadFlow = await parse.parseNote('https://weibo.com/1234567890/home');
+  check('全流程：微博用户主页链接返回 bad_link', !!wbBadFlow && wbBadFlow.ok === false && wbBadFlow.errorCode === 'bad_link');
+
   const fbFlow = await parse.parseWithFallback('https://v.douyin.com/oW_HDMIMSPU/');
   check(
     '全流程：空壳页直连失败后走 Vercel 兜底，兜底也失败时如实返回直连错误',
@@ -345,7 +1410,7 @@ async function main() {
   );
 
   const badLink = await parse.parseNote('https://www.baidu.com/s?wd=test');
-  check('非小红书/抖音链接返回 bad_link', !!badLink && badLink.ok === false && badLink.errorCode === 'bad_link');
+  check('非小红书/抖音/快手/哔哩哔哩链接返回 bad_link', !!badLink && badLink.ok === false && badLink.errorCode === 'bad_link');
   const emptyInput = await parse.parseNote('   ');
   check('空输入返回 bad_input', !!emptyInput && emptyInput.ok === false && emptyInput.errorCode === 'bad_input');
 

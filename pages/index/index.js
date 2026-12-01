@@ -22,6 +22,38 @@ function pad2(n) {
   return String(n).padStart(2, '0');
 }
 
+function platformName(p) {
+  return p === 'douyin' ? '抖音' : p === 'kuaishou' ? '快手' : p === 'bilibili' ? '哔哩哔哩' : p === 'weibo' ? '微博' : '小红书';
+}
+
+function fmtDuration(sec) {
+  const s = Number(sec) || 0;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(r).padStart(2, '0');
+  return h > 0 ? h + ':' + mm + ':' + ss : mm + ':' + ss;
+}
+
+/** B 站结果的清晰度 / 时长 / 分 P 数一行字（模板里不能调函数，先在 JS 里拼好）。 */
+function videoMetaTextOf(data) {
+  if (!data) return '';
+  const bits = [];
+  if (data.video && data.video.qualityLabel) bits.push(data.video.qualityLabel);
+  if (data.duration) bits.push('时长 ' + fmtDuration(data.duration));
+  if (data.parts && data.parts.length > 1) bits.push('共 ' + data.parts.length + ' 个分 P');
+  return bits.join(' · ');
+}
+
+/** B 站分 P 选择器的选项文字：P1 · 标题（09:28）。 */
+function partNamesOf(data) {
+  if (!data || !data.parts) return [];
+  return data.parts.map(
+    (p) => 'P' + p.page + ' · ' + (p.part || '第 ' + p.page + 'P') + '（' + fmtDuration(p.duration) + '）'
+  );
+}
+
 Page({
   data: {
     input: '',
@@ -31,6 +63,9 @@ Page({
     viaNote: '',
     result: null,
     imgCountText: '',
+    partNames: [],
+    selectedPartIndex: 0,
+    videoMetaText: '',
     history: [],
     historyOpen: false,
     toast: { show: false, text: '', progress: -1 },
@@ -100,7 +135,7 @@ Page({
   async onParse() {
     const value = (this.data.input || '').trim();
     if (!value) {
-      this.setData({ parseMsg: '请先粘贴小红书或抖音的链接。', parseMsgOk: false });
+      this.setData({ parseMsg: '请先粘贴小红书、抖音、快手、哔哩哔哩或微博的链接。', parseMsgOk: false });
       return;
     }
     this.setData({
@@ -110,6 +145,9 @@ Page({
       viaNote: '',
       result: null,
       imgCountText: '',
+      partNames: [],
+      selectedPartIndex: 0,
+      videoMetaText: '',
     });
     try {
       const out = await parse.parseWithFallback(value);
@@ -129,8 +167,15 @@ Page({
         imgCountText: imgs.length
           ? '图片 ' + imgs.length + ' 张（原图 ' + originalCount + ' · 预览图 ' + (imgs.length - originalCount) + '）'
           : '图片 0 张',
+        partNames: partNamesOf(data),
+        selectedPartIndex: data.part ? data.part.page - 1 : 0,
+        videoMetaText: videoMetaTextOf(data),
         parseMsg:
-          '解析成功：' + imgs.length + ' 张图' + (data.video ? ' + 视频' : '') + '，原图 ' + originalCount + ' 张',
+          data.platform === 'bilibili'
+            ? '解析成功：视频' +
+              (data.video && data.video.qualityLabel ? ' · ' + data.video.qualityLabel : '') +
+              (data.parts && data.parts.length > 1 ? '，共 ' + data.parts.length + ' 个分 P' : '')
+            : '解析成功：' + imgs.length + ' 张图' + (data.video ? ' + 视频' : '') + '，原图 ' + originalCount + ' 张',
         parseMsgOk: true,
         viaNote:
           out.via === 'direct'
@@ -146,6 +191,19 @@ Page({
     } finally {
       this.setData({ parsing: false });
     }
+  },
+
+  /** B 站换分 P：按 ?p=N 重新解析。 */
+  onPickPart(e) {
+    const idx = Number((e.detail && e.detail.value) || 0) || 0;
+    const data = this.data.result;
+    if (!data || !data.parts || !data.parts[idx]) return;
+    const part = data.parts[idx];
+    this.setData({
+      input: 'https://www.bilibili.com/video/' + data.noteId + '?p=' + part.page,
+      selectedPartIndex: idx,
+    });
+    this.onParse();
   },
 
   // ---------- 保存到相册 ----------
@@ -276,7 +334,9 @@ Page({
   onSaveVideo() {
     const video = this.data.result.video;
     if (!video || !video.url) return;
-    this.saveToAlbum(video.url, 'video.mp4', 'video');
+    const data = this.data.result;
+    const partNo = data.part && data.part.page > 1 ? '-p' + data.part.page : '';
+    this.saveToAlbum(video.url, 'video' + partNo + '.mp4', 'video');
   },
 
   /** 音频进不了相册：下载后存到小程序本地文件，并如实说明去向。 */
@@ -426,6 +486,13 @@ Page({
     const h = this.data.history[idx];
     if (!h || !h.data) return;
     const data = h.data;
+    // B 站直链带签名、有效期短：历史记录不直接用缓存结果，重新解析拿新直链。
+    if (data.platform === 'bilibili' && data.sourceUrl) {
+      this.setData({ input: data.sourceUrl });
+      this.onParse();
+      wx.pageScrollTo({ scrollTop: 0, duration: 300 });
+      return;
+    }
     const imgs = data.images || [];
     const originalCount = imgs.filter((i) => i.quality === 'original').length;
     this.setData({
@@ -436,6 +503,9 @@ Page({
       parseMsg: '',
       parseMsgOk: false,
       viaNote: '',
+      partNames: partNamesOf(data),
+      selectedPartIndex: data.part ? data.part.page - 1 : 0,
+      videoMetaText: videoMetaTextOf(data),
     });
     wx.pageScrollTo({ scrollTop: 0, duration: 300 });
   },

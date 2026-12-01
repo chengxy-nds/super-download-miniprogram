@@ -1,6 +1,6 @@
 # Super 下载 · 微信小程序版
 
-小红书 + 抖音笔记解析工具的小程序版。粘贴链接或 App 分享文案，解析标题、作者、文案、图片、视频，图片 / 视频一键存进手机相册。
+小红书 + 抖音 + 快手笔记 + 哔哩哔哩视频 + 微博帖子解析工具的小程序版。粘贴链接或 App 分享文案，解析标题、作者、文案、图片、视频，图片 / 视频一键存进手机相册。
 
 为什么做小程序版：独立站（Vercel）解析跑在机房 IP 上，抖音 / 小红书经常只回空壳页；小程序的请求从用户手机自己的网络直接发出去，是手机 IP，被拦概率小很多。而且小程序有直接存相册的接口，图片、视频点一下就进相册，不用走浏览器下载那套。
 
@@ -20,7 +20,7 @@ super-download-miniprogram/
 └── README.md                本文件
 ```
 
-解析能力与独立站 v1.1.0 一致：小红书读 `__INITIAL_STATE__` 的 `noteDetailMap`；抖音短链跟随跳转后读页面数据，`play_addr` 里 `playwm` 转 `play` 得无水印原地址；抖音图文走 share/note 通道（读 `_ROUTER_DATA`，按 `aweme_id` 匹配）；抖音动图每张图的 `video.play_addr` 提取成无水印 mp4（界面标“动图”）；小红书 Live 照片每张同时解析 `liveVideoUrl`（界面标“Live”）；图片逐张去 `ci.xiaohongshu.com` / `sns-img-bd` / `sns-img-al` 探测高清原图，实测像素与声明尺寸完全一致才算原图，否则标“预览图（1080）”。失败时如实返回原因，不编造内容。
+解析能力与独立站 v1.1.0 一致：小红书读 `__INITIAL_STATE__` 的 `noteDetailMap`；抖音短链跟随跳转后读页面数据，`play_addr` 里 `playwm` 转 `play` 得无水印原地址；抖音图文走 share/note 通道（读 `_ROUTER_DATA`，按 `aweme_id` 匹配）；抖音动图每张图的 `video.play_addr` 提取成无水印 mp4（界面标“动图”）；小红书 Live 照片每张同时解析 `liveVideoUrl`（界面标“Live”）；快手短链跟随跳转后读移动分享页 `m.gifshow.com/fw/photo/<id>` 的内嵌 JSON，`mainMvUrls` 是无水印 mp4，`caption` 是文案，`userName` 是作者，`coverUrls` 是封面，`audioUrls` 是背景音乐 m4a，图集无官方字段名、通用抓取不到时明确报“该作品图片暂不支持”，反爬短 JSON 明确报 blocked；哔哩哔哩用 BV 号调 `api.bilibili.com/x/web-interface/view` 取标题、UP 主、简介、封面、分 P（cid），被拦时改读视频页 `__INITIAL_STATE__.videoData` 兜底，再用 `x/player/playurl?platform=html5&high_quality=1` 取单文件 MP4（音画已合一），分 P 列表可切换（默认第 1 个），匿名清晰度按实际返回写（实测有 720P 也有 1080P），直链有效期短、现解析现下载，DASH 分轨不合并；微博先跑访客会话 `POST visitor.passport.weibo.cn/visitor/genvisitor2` 取 `SUB`/`SUBP` 再调 `m.weibo.cn/statuses/show`（bid 是 base62 短码，按规则转 mid；`t.cn` / `mapp` 短链从跳转后页面找帖子 id，找不到交服务器兜底），取 `raw_text`（无则 `text` 去标签）、作者、九宫格 `pics[].large.url`（`pic_num>9` 重调取全量）、长文补调 `statuses/extend`、视频按 `mp4_720p_mp4 → stream_url_hd → mp4_hd_mp4 → stream_url → mp4_ld_mp4` 取 ≤720p、转发帖递归，有视频时再跑 `weibo.com` 访客流程 + `ajax` 的 `playback_list` 取高清（只在更清晰时替换），遇 418 退避重试；微博没有单独的音频取法，音频在视频文件里；图片逐张去 `ci.xiaohongshu.com` / `sns-img-bd` / `sns-img-al` 探测高清原图，实测像素与声明尺寸完全一致才算原图，否则标“预览图（1080）”。失败时如实返回原因，不编造内容。
 
 解析链路：先手机直连（`wx.request` 从手机网络发出），直连失败再调 Vercel 的 `https://super-download-three.vercel.app/api/parse` 做服务器兜底；界面会说明本次是哪条链路的结果。
 
@@ -62,6 +62,20 @@ https://douyinpic.com
 https://douyincdn.com
 https://pstatp.com
 https://bytecdn.cn
+https://v.kuaishou.com
+https://www.kuaishou.com
+https://m.gifshow.com
+https://m.chenzhongtech.com
+https://b23.tv
+https://www.bilibili.com
+https://api.bilibili.com
+https://m.weibo.cn
+https://weibo.com
+https://visitor.passport.weibo.cn
+https://passport.weibo.com
+https://video.weibo.com
+https://t.cn
+https://mapp.api.weibo.cn
 https://super-download-three.vercel.app
 ```
 
@@ -83,7 +97,29 @@ https://douyinpic.com
 https://douyincdn.com
 https://pstatp.com
 https://bytecdn.cn
+https://tymov2.a.kwimgs.com
+https://txmov2.a.kwimgs.com
+https://v1.kwaicdn.com
+https://p2.a.yximgs.com
+https://tx2.a.yximgs.com
+https://upos-sz-mirrorcosov.bilivideo.com
+https://upos-hz-mirrorakam.akamaized.net
+https://i0.hdslb.com
+https://i1.hdslb.com
+https://i2.hdslb.com
+https://wx1.sinaimg.cn
+https://wx2.sinaimg.cn
+https://wx3.sinaimg.cn
+https://wx4.sinaimg.cn
+https://tva1.sinaimg.cn
+https://f.video.weibocdn.com
 ```
+
+快手视频 / 封面 / 音频的子域名按实际出现的补加（微信不允许通配符；上面只列了 2026-12-01 沙箱实测出现过的几个，`p23.a.yximgs.com`、`p5.a.yximgs.com` 等同理）。
+
+B 站视频直链的子域名也按实际出现的补加（`upos-*` 镜像域名很多，上面只列了 2026-12-01 沙箱实测出现过的两个；封面 `i0/i1/i2.hdslb.com` 同理，按报错里出现的域名补加）。
+
+微博图片 / 视频的子域名也按实际出现的补加（上面只列了 2026-12-01 沙箱实测出现过的 `wx1–wx4.sinaimg.cn`、`tva1.sinaimg.cn`、`f.video.weibocdn.com`；`wx*`、`tva*`、`*.video.weibocdn.com` 的其他子域名按报错里出现的补加）。另外注意两点：小程序里 `wx.request` 的 `Cookie` / `User-Agent` 可能被微信改写或忽略，微博直连不一定每次都通，不通时自动走 Vercel 服务器兜底——但服务器兜底要有微博解析能力才行，需等下一次部署后才生效；部署前小程序端只有直连这一条路。
 
 注意两点：
 
@@ -105,10 +141,16 @@ https://bytecdn.cn
 
 1. 抖音图文：`https://v.douyin.com/P8U6fPHgRn8/`（作者呆呆颠，1 张图 1760×3011）
 2. 抖音图文：`https://v.douyin.com/oW_HDMIMSPU/`（Small牛的图文作品）
+3. 快手视频：`https://v.kuaishou.com/KuPc5nPF`（作者秀妍日记，文案“哥哥我会魔法一人就能变成两”，沙箱已验证出无水印视频 + 封面 + 音频）
+4. 哔哩哔哩单 P：`https://www.bilibili.com/video/BV1toVL64ENg`（无语了，这傻大橘，26 秒，沙箱已验证出 720P 单文件 MP4 + 封面）
+5. 哔哩哔哩多 P：`https://www.bilibili.com/video/BV13v411v7Zo`（何同学 2P，沙箱已验证 P1/P2 各取到流，P1 1080P、P2 1080P；另需贴一条真实 `b23.tv` 短链验证短链跳转，沙箱里没有真实短链可验）
+6. 微博图文：`https://m.weibo.cn/status/5155768539808352`（作者神奇海螺，文案“一股无名火，上吊都没力了🤡”，2 张图；2026-12-01 沙箱已验证访客会话 + show 取数成功，`bid PnoNfF9Be ↔ mid 5155768539808352` 换算一致，`large.url`（mw2000）与同 pid 的 `/large/` 地址字节完全一致；视频帖、高清、`t.cn` / `mapp` 跳转、转发帖 / `>9` 图 / 长文边界没有真实链接可验，需贴真实链接验证）
 
 检查清单：
 
 - [ ] 两条链接都能解析出标题、作者、文案和图片；第 1 条应为 1 张图，标记为原图或预览图（以实测像素为准）。
+- [ ] B 站两条链接都能解析出标题、UP 主、简介、封面和视频；第 5 条应显示 2 个分 P，切换到 P2 后视频是 P2 的内容；分 P 名、时长、清晰度与 B 站 App 里一致。
+- [ ] B 站视频点“下载视频”能存进相册；注意直链有效期短，解析后尽快下载，隔久了要重新解析一次。
 - [ ] 点单张“保存”，相册里出现这张图；提示里写明了文件名和大小。
 - [ ] 有视频的帖子点“下载视频”，视频存进相册。
 - [ ] 点“全部下载”，提示条逐张走进度，最后提示完成；失败的张数如实报出来。
@@ -129,6 +171,7 @@ https://bytecdn.cn
 ## 6. 已知限制（先说清楚，不夸大保证）
 
 - **平台规则会变**：小红书、抖音的页面结构和拦截策略会调整，解析可能突然失效，需要有人跟进修。解析失败是常态，工具里已留了失败提示和重试入口。
+- **B 站补充**：`view` 接口在机房 IP 上会被 `-412` 拦截（2026-12-01 沙箱 3/3 被拦），工具会改读视频页兜底；手机网络下哪条通以真机实测为准。匿名清晰度按视频而定（实测有 720P 也有 1080P），1080P+ / 大会员内容匿名拿不到；直链约 25 分钟后可能失效，解析后尽快下载；DASH 分轨不合并；B 站图文 / 专栏不在视频解析路径内。`b23.tv` 短链只在单测里用合成数据覆盖过跳转识别，没有真实短链可验。
 - **手机 IP 也偶尔会被拦**：小程序请求从手机网络发出，被拦概率比机房 IP 小很多，但不是零。直连失败时会再走 Vercel 服务器兜底；两条都失败就如实报错，换个网络或过一会儿再试。
 - **小程序审核有被拒风险**：去水印、解析下载是敏感类目，工具本身不违法，但已有法院判例认定突破平台下载限制的去水印工具构成不正当竞争、判赔。微信对工具类小程序审核偏严，有被拒或之后被下架的可能。第 5 节的做法能降低风险，不能保证一定过审。
 - **文案 .txt 不能直接下载到系统“文件”App**：小程序没有网页那样的下载能力。“保存文案 .txt”是先把标题 + 正文 + 标签 + 原链接写成一个 .txt，存到小程序本地用户目录（文件名用标题前 30 字，非法字符去掉，空标题时叫“文案.txt”），再用 `wx.openDocument` 打开；打开后请在系统分享菜单里自行保存 / 分享。另外 `wx.openDocument` 对 txt 的支持以真机实测为准，如果真机上打不开，会有明确的失败提示（不是静默失败），备选方案是改走分享文件。

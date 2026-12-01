@@ -1,11 +1,11 @@
 <view class="page">
   <view class="header">
     <text class="title">Super 下载</text>
-    <text class="sub">粘贴小红书 / 抖音链接，解析原图与视频，下载到本地。</text>
+    <text class="sub">粘贴小红书 / 抖音 / 快手 / 哔哩哔哩 / 微博链接，解析原图与视频，下载到本地。</text>
   </view>
 
   <view class="parse-box">
-    <textarea class="input" value="{{input}}" bindinput="onInput" placeholder="粘贴小红书 / 抖音链接，或 App 里复制的整段分享文案" auto-height maxlength="-1" />
+    <textarea class="input" value="{{input}}" bindinput="onInput" placeholder="粘贴小红书 / 抖音 / 快手 / 哔哩哔哩 / 微博链接，或 App 里复制的整段分享文案" auto-height maxlength="-1" />
     <view class="row">
       <button class="btn ghost" bindtap="onPaste">粘贴</button>
       <button class="btn primary" bindtap="onParse" disabled="{{parsing}}">{{parsing ? '解析中…' : '解析'}}</button>
@@ -17,7 +17,8 @@
   <view class="result" wx:if="{{result}}">
     <view class="author">
       <image class="avatar" wx:if="{{result.author.avatar}}" src="{{result.author.avatar}}" />
-      <text>{{result.author.name || '未知作者'}} · {{result.platform === 'douyin' ? '抖音' : '小红书'}}</text>
+      <text>{{result.author.name || '未知作者'}}</text>
+      <text class="platform-tag">{{result.platform === 'douyin' ? '抖音' : (result.platform === 'kuaishou' ? '快手' : (result.platform === 'bilibili' ? '哔哩哔哩' : (result.platform === 'weibo' ? '微博' : '小红书')))}}</text>
     </view>
     <text class="h2">{{result.title || '（无标题）'}}</text>
     <text class="body-text">{{result.body || ''}}</text>
@@ -34,19 +35,28 @@
       <button class="btn primary small" wx:if="{{result.images.length}}" bindtap="onDownloadAll">全部下载</button>
     </view>
 
-    <view class="video-block" wx:if="{{result.video}}">
-      <video class="player" src="{{result.video.url}}" poster="{{result.video.coverUrl || result.coverUrl}}" controls show-center-play-btn="{{true}}" />
+    <view class="video-block" wx:if="{{result.video || result.videoNote}}">
+      <view class="parts-row" wx:if="{{result.parts && result.parts.length > 1}}">
+        <text class="parts-label">分 P</text>
+        <picker class="parts-picker" mode="selector" range="{{partNames}}" value="{{selectedPartIndex}}" bindchange="onPickPart">
+          <view class="parts-pick">{{partNames[selectedPartIndex]}}</view>
+        </picker>
+      </view>
+      <video class="player" wx:if="{{result.video}}" src="{{result.video.url}}" poster="{{result.video.coverUrl || result.coverUrl}}" controls show-center-play-btn="{{true}}" />
       <view class="row">
-        <button class="btn primary" bindtap="onSaveVideo">下载视频</button>
+        <button class="btn primary" wx:if="{{result.video}}" bindtap="onSaveVideo">下载视频</button>
         <button class="btn ghost" wx:if="{{result.audioUrl}}" bindtap="onSaveAudio">下载音频</button>
       </view>
       <view class="hint" wx:if="{{!result.audioUrl && result.audioNote}}">{{result.audioNote}}</view>
+      <view class="hint" wx:if="{{videoMetaText}}">{{videoMetaText}}</view>
+      <view class="hint" wx:if="{{result.videoNote}}">{{result.videoNote}}</view>
     </view>
 
     <view class="grid-head">
       <text>{{imgCountText}}</text>
       <text class="legend"><text class="badge original">原图</text> 高清原图 · <text class="badge preview">预览图</text> 1080 预览</text>
     </view>
+    <view class="hint" wx:if="{{result.imageNote}}">{{result.imageNote}}</view>
     <view class="hint">全部下载只保存图片；动图 / Live 视频请点单张按钮。</view>
     <view class="grid">
       <block wx:for="{{result.images}}" wx:key="index">
@@ -73,7 +83,7 @@
         <view class="history-item" bindtap="onOpenHistory" data-index="{{index}}">
           <view class="history-main">
             <text>{{item.title}}</text>
-            <text class="history-small">{{item.platform === 'douyin' ? '抖音' : '小红书'}} · {{item.author}} · {{item.timeText}}</text>
+            <text class="history-small">{{item.platform === 'douyin' ? '抖音' : (item.platform === 'kuaishou' ? '快手' : (item.platform === 'bilibili' ? '哔哩哔哩' : (item.platform === 'weibo' ? '微博' : '小红书')))}} · {{item.author}} · {{item.timeText}}</text>
           </view>
           <button class="history-del" catchtap="onDeleteHistory" data-index="{{index}}">删除</button>
         </view>
@@ -81,7 +91,7 @@
     </view>
   </view>
 
-  <view class="footer">仅供个人保存使用，请尊重原创，不要商用和批量搬运。&#10;解析失败时请换个网络或过一会儿再试；小红书 / 抖音可能会限制访问。</view>
+  <view class="footer">仅供个人保存使用，请尊重原创，不要商用和批量搬运。&#10;解析失败时请换个网络或过一会儿再试；小红书 / 抖音 / 快手 / 哔哩哔哩 / 微博可能会限制访问。</view>
 
   <view class="toast" wx:if="{{toast.show}}">
     <text>{{toast.text}}</text>
