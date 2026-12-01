@@ -20,7 +20,7 @@ super-download-miniprogram/
 └── README.md                本文件
 ```
 
-解析能力与独立站 v1.1.0 一致：小红书读 `__INITIAL_STATE__` 的 `noteDetailMap`；抖音短链跟随跳转后读页面数据，`play_addr` 里 `playwm` 转 `play` 得无水印原地址；抖音图文走 share/note 通道（读 `_ROUTER_DATA`，按 `aweme_id` 匹配）；抖音动图每张图的 `video.play_addr` 提取成无水印 mp4（界面标“动图”）；小红书 Live 照片每张同时解析 `liveVideoUrl`（界面标“Live”）；快手短链跟随跳转后读移动分享页 `m.gifshow.com/fw/photo/<id>` 的内嵌 JSON，`mainMvUrls` 是无水印 mp4，`caption` 是文案，`userName` 是作者，`coverUrls` 是封面，`audioUrls` 是背景音乐 m4a，图集无官方字段名、通用抓取不到时明确报“该作品图片暂不支持”，反爬短 JSON 明确报 blocked；哔哩哔哩用 BV 号调 `api.bilibili.com/x/web-interface/view` 取标题、UP 主、简介、封面、分 P（cid），被拦时改读视频页 `__INITIAL_STATE__.videoData` 兜底，再用 `x/player/playurl?platform=html5&high_quality=1` 取单文件 MP4（音画已合一），分 P 列表可切换（默认第 1 个），匿名清晰度按实际返回写（实测有 720P 也有 1080P），直链有效期短、现解析现下载，DASH 分轨不合并；微博先跑访客会话 `POST visitor.passport.weibo.cn/visitor/genvisitor2` 取 `SUB`/`SUBP` 再调 `m.weibo.cn/statuses/show`（bid 是 base62 短码，按规则转 mid；`t.cn` / `mapp` 短链从跳转后页面找帖子 id，找不到交服务器兜底），取 `raw_text`（无则 `text` 去标签）、作者、九宫格 `pics[].large.url`（`pic_num>9` 重调取全量）、长文补调 `statuses/extend`、视频按 `mp4_720p_mp4 → stream_url_hd → mp4_hd_mp4 → stream_url → mp4_ld_mp4` 取 ≤720p、转发帖递归，有视频时再跑 `weibo.com` 访客流程 + `ajax` 的 `playback_list` 取高清（只在更清晰时替换），遇 418 退避重试；微博没有单独的音频取法，音频在视频文件里；图片逐张去 `ci.xiaohongshu.com` / `sns-img-bd` / `sns-img-al` 探测高清原图，实测像素与声明尺寸完全一致才算原图，否则标“预览图（1080）”。失败时如实返回原因，不编造内容。
+解析能力与独立站 v1.1.0 一致：小红书读 `__INITIAL_STATE__` 的 `noteDetailMap`；抖音先由短链拿到作品 id 和类型（图文还是视频），再带 `ttwid` Cookie 抓干净分享页 `https://www.iesdouyin.com/share/note/<id>/` 或 `/share/video/<id>/` 读 `_ROUTER_DATA` / `RENDER_DATA`（空数据时重注册一个 ttwid 再试一次；注册失败如实走老报错；详情接口要 `a_bogus` 签名，只作最后兜底，不实现签名），`play_addr` 里 `playwm` 转 `play` 得无水印原地址；抖音图文走 share/note 通道（读 `_ROUTER_DATA`，按 `aweme_id` 匹配）；抖音动图每张图的 `video.play_addr` 提取成无水印 mp4（界面标“动图”）；小红书 Live 照片每张同时解析 `liveVideoUrl`（界面标“Live”）；快手短链跟随跳转后读移动分享页 `m.gifshow.com/fw/photo/<id>` 的内嵌 JSON，`mainMvUrls` 是无水印 mp4，`caption` 是文案，`userName` 是作者，`coverUrls` 是封面，`audioUrls` 是背景音乐 m4a，图集无官方字段名、通用抓取不到时明确报“该作品图片暂不支持”，反爬短 JSON 明确报 blocked；哔哩哔哩用 BV 号调 `api.bilibili.com/x/web-interface/view` 取标题、UP 主、简介、封面、分 P（cid），被拦时改读视频页 `__INITIAL_STATE__.videoData` 兜底，再用 `x/player/playurl?platform=html5&high_quality=1` 取单文件 MP4（音画已合一），分 P 列表可切换（默认第 1 个），匿名清晰度按实际返回写（实测有 720P 也有 1080P），直链有效期短、现解析现下载，DASH 分轨不合并；微博先跑访客会话 `POST visitor.passport.weibo.cn/visitor/genvisitor2` 取 `SUB`/`SUBP` 再调 `m.weibo.cn/statuses/show`（bid 是 base62 短码，按规则转 mid；`t.cn` / `mapp` 短链从跳转后页面找帖子 id，找不到交服务器兜底），取 `raw_text`（无则 `text` 去标签）、作者、九宫格 `pics[].large.url`（`pic_num>9` 重调取全量）、长文补调 `statuses/extend`、视频按 `mp4_720p_mp4 → stream_url_hd → mp4_hd_mp4 → stream_url → mp4_ld_mp4` 取 ≤720p、转发帖递归，有视频时再跑 `weibo.com` 访客流程 + `ajax` 的 `playback_list` 取高清（只在更清晰时替换），遇 418 退避重试；微博没有单独的音频取法，音频在视频文件里；图片逐张去 `ci.xiaohongshu.com` / `sns-img-bd` / `sns-img-al` 探测高清原图，实测像素与声明尺寸完全一致才算原图，否则标“预览图（1080）”。失败时如实返回原因，不编造内容。
 
 解析链路：先手机直连（`wx.request` 从手机网络发出），直连失败再调 Vercel 的 `https://super-download-three.vercel.app/api/parse` 做服务器兜底；界面会说明本次是哪条链路的结果。
 
@@ -43,6 +43,7 @@ https://v.douyin.com
 https://www.douyin.com
 https://iesdouyin.com
 https://www.iesdouyin.com
+https://ttwid.bytedance.com
 https://xhslink.com
 https://xhslink.cn
 https://www.xiaohongshu.com
@@ -178,6 +179,7 @@ B 站视频直链的子域名也按实际出现的补加（`upos-*` 镜像域名
 - **音频进不了相册**：相册只能存图片和视频。音频用“下载音频”会存到小程序本地文件，并在提示里如实说明去向。
 - **没有打包 ZIP**：小程序里无法生成 ZIP，全部下载是逐张存进相册；动图 / Live 视频请点单张按钮保存。
 - **User-Agent 可能被微信改写**：代码里按手机 UA 发请求，但微信可能改写请求头，以真机实际发出的为准；决定解析成败的关键是请求从手机网络发出，而不是 UA 字符串本身。
+- **抖音 ttwid 与 Cookie 请求头需真机验证**：抖音解析先向 `ttwid.bytedance.com` 注册 `ttwid`（已加进上面白名单），再带 `Cookie: ttwid=<值>` 抓干净分享页。沙箱机房 IP 上这条路已验证能拿到数据（裸抓短链只回 75KB 空壳页，带 ttwid 抓干净页回 133KB 且 `videoInfoRes` 在），但小程序里两点不确定：`wx.request` 的响应头里 `Set-Cookie` 是否可读、发 `Cookie` 请求头时微信是否改写 / 忽略。代码里照常发，真机上以实测为准——如果真机上抖音仍报 403 / 空壳页，先看是不是 `ttwid` 没注册上（注册接口本身也可能被拦），再看是不是 Cookie 没发出去；ttwid 只存在 `wx` 存储 / 内存里，不会写进文件或仓库。
 
 ## 7. 本地自查（开发者用）
 

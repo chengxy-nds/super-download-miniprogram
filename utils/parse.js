@@ -10,6 +10,14 @@
  *   play_addr 的 playwm 转 play 得到无水印原地址。
  * - 抖音图文：走 share/note 通道，读 _ROUTER_DATA，按 aweme_id 匹配作品，
  *   取作者、文案、标签和完整图片列表；帖子自带的幻灯片视频地址不用，避免误标成视频。
+ * - 抖音 ttwid（2026-12-01 沙箱实测）：裸抓短链只回 75KB 空壳页，_ROUTER_DATA 在但
+ *   videoInfoRes 出现 0 次，拿不到数据；先向 ttwid.bytedance.com 注册 ttwid（见
+ *   registerDouyinTtwid），再用干净地址 https://www.iesdouyin.com/share/note/<id>/
+ *   或 /share/video/<id>/、带 Cookie: ttwid=<值> 抓分享页（133KB，videoInfoRes 在），
+ *   才能拿到数据。短链跳转落地的带跟踪参数地址即使带 cookie 也拿不到数据，所以
+ *   必须用干净地址。空数据时重注册一次再试；注册失败如实走老报错，不编内容。
+ *   注意：wx.request 的响应头里 Set-Cookie 是否可读、发 Cookie 请求头时微信是否
+ *   改写/忽略，都是不确定的——代码里照常发，真机结果以用户实测为准。
  * - 抖音动图：图文里每张图的 video.play_addr 提取成无水印 mp4（liveVideoUrl），
  *   界面标“动图”；小红书 Live 照片同样每张解析 liveVideoUrl，界面标“Live”。
  * - 快手：短链跟随跳转后读移动分享页 m.gifshow.com/fw/photo/<id> 的内嵌 JSON，
@@ -727,34 +735,292 @@ function extractAwemeIdFromUrl(url) {
   return m ? m[1] : null;
 }
 
+// ---------- 抖音 ttwid ----------
+// 2026-12-01 沙箱实测（呆呆颠图文 https://v.douyin.com/P8U6fPHgRn8/，aweme_id
+// 7712788265308584522）：裸抓短链 200、75KB，_ROUTER_DATA 在但 videoInfoRes 出现 0 次；
+// 带 ttwid cookie 抓干净分享页 https://www.iesdouyin.com/share/note/<id>/ 200、133KB，
+// videoInfoRes 在，作者、文案、图片 url_list 全在。短链跳转落地的带跟踪参数地址即使带
+// cookie 也拿不到 videoInfoRes，所以必须先由短链拿到 aweme_id 和类型，再抓干净地址。
+// 详情接口（aweme/v1/web/aweme/detail）要 a_bogus 签名，不实现签名；ttwid + 分享页
+// SSR 这条路不需要签名，详情接口只保留作最后兜底。
+// 注意：postJson 丢响应头，拿不到 Set-Cookie，所以注册处直接用 wxRequest 拿 header。
+// 另注意：wx.request 的响应头里 Set-Cookie 是否可读、发 Cookie 请求头时微信是否改写 /
+// 忽略，都是不确定的——代码里照常发，真机结果以用户实测为准。
+
+const TTWID_REGISTER_URL = 'https://ttwid.bytedance.com/ttwid/union/register/';
+const TTWID_STORAGE_KEY = 'super_download_douyin_ttwid';
+const TTWID_TTL_MS = 180 * 24 * 3600 * 1000; // 缓存约 180 天；服务端 Set-Cookie 的 Max-Age 约 1 年
+let memoryTtwid = null; // wx 存储不可用时（例如 Node 单测）的内存兜底
+
+/** ttwid 格式：1|<30 位随机>|<unix 时间戳>|<sha256>，随机段长度放宽到 20–40 位。 */
+function isValidTtwid(value) {
+  return typeof value === 'string' && /^1\|[^|]{20,40}\|\d+\|[0-9a-fA-F]{64}$/.test(value);
+}
+
+function normalizeStoredTtwid(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object' && typeof raw.value === 'string') {
+    return { value: raw.value, savedAt: Number(raw.savedAt) || 0 };
+  }
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.value === 'string') {
+        return { value: parsed.value, savedAt: Number(parsed.savedAt) || 0 };
+      }
+    } catch (e) {
+      // 不是 JSON，就当成裸 token 值。
+    }
+    return { value: raw, savedAt: 0 };
+  }
+  return null;
+}
+
+function readStoredTtwid() {
+  const w = getWx();
+  if (w && typeof w.getStorageSync === 'function') {
+    try {
+      const raw = w.getStorageSync(TTWID_STORAGE_KEY);
+      if (raw) return normalizeStoredTtwid(raw);
+    } catch (e) {
+      // 读存储失败就走内存兜底。
+    }
+  }
+  return memoryTtwid;
+}
+
+function writeStoredTtwid(entry) {
+  memoryTtwid = entry;
+  const w = getWx();
+  if (w && typeof w.setStorageSync === 'function') {
+    try {
+      w.setStorageSync(TTWID_STORAGE_KEY, entry);
+    } catch (e) {
+      // 写存储失败也不影响本次使用，内存里还有一份。
+    }
+  }
+}
+
+/** 清掉缓存的 ttwid（单测用；小程序里不需要手动清，过期后自动重注册）。 */
+function clearDouyinTtwidCache() {
+  memoryTtwid = null;
+  const w = getWx();
+  if (w && typeof w.removeStorageSync === 'function') {
+    try {
+      w.removeStorageSync(TTWID_STORAGE_KEY);
+    } catch (e) {
+      // 忽略
+    }
+  }
+}
+
+/**
+ * 纯函数：从一条 Set-Cookie 值里取出 ttwid 并 URL-decode。
+ * Set-Cookie 形如：ttwid=1%7C...%7C...%7C...; Max-Age=31536000; Path=/; ...
+ * 找不到、解码失败或格式不对都返回 null，不编一个假 token。
+ */
+function parseTtwidFromSetCookie(setCookie) {
+  const list = Array.isArray(setCookie) ? setCookie : [setCookie];
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    if (typeof s !== 'string') continue;
+    const m = s.match(/(?:^|[;,]\s*)ttwid=([^;,\s]+)/);
+    if (!m) continue;
+    let value = m[1];
+    try {
+      value = decodeURIComponent(value);
+    } catch (e) {
+      // 解码失败就用原值再校验一次，校验不过就返回 null。
+    }
+    if (isValidTtwid(value)) return value;
+  }
+  return null;
+}
+
+/** 从 wx.request 响应头对象里取 ttwid（Set-Cookie 可能是字符串或数组，键名大小写不定）。 */
+function extractTtwidFromHeaders(headers) {
+  const h = headers || {};
+  const raw = h['Set-Cookie'] || h['set-cookie'] || h['SET-COOKIE'];
+  if (raw === undefined) return null;
+  return parseTtwidFromSetCookie(raw);
+}
+
+/**
+ * 注册一个 ttwid：POST ttwid.bytedance.com/ttwid/union/register/，
+ * 成功返回 { status_code: 0, message: 'union register success', ... }，
+ * 响应头 Set-Cookie 里有 ttwid=<URL 编码值>。
+ * 注册成功就缓存并返回 token；任何一步失败都返回 null（调用方如实走老报错）。
+ * token 值只进 wx 存储 / 内存，绝不写进任何文件或仓库。
+ */
+async function registerDouyinTtwid() {
+  let res;
+  try {
+    res = await wxRequest({
+      url: TTWID_REGISTER_URL,
+      method: 'POST',
+      header: { 'Content-Type': 'application/json' },
+      data: {
+        region: 'cn',
+        aid: 1768,
+        needFid: false,
+        service: 'www.douyin.com',
+        migrate_info: { ticket: '', source: 'node' },
+        cbUrlProtocol: 'https',
+        union: true,
+      },
+      dataType: 'json',
+      timeout: 15000,
+    });
+  } catch (e) {
+    return null;
+  }
+  if (!res || res.statusCode !== 200) return null;
+  if (!res.data || res.data.status_code !== 0) return null;
+  const ttwid = extractTtwidFromHeaders(res.header || {});
+  if (!ttwid) return null;
+  writeStoredTtwid({ value: ttwid, savedAt: Date.now() });
+  return ttwid;
+}
+
+/** 取 ttwid：缓存有效就用缓存，forceRefresh 或缓存过期 / 无效就重注册。失败返回 null。 */
+async function getDouyinTtwid(forceRefresh) {
+  if (!forceRefresh) {
+    const entry = readStoredTtwid();
+    if (entry && isValidTtwid(entry.value) && Date.now() - entry.savedAt < TTWID_TTL_MS) {
+      return entry.value;
+    }
+  }
+  return await registerDouyinTtwid();
+}
+
+/** 干净分享页地址：note 用 /share/note/<id>/，video 用 /share/video/<id>/。 */
+function douyinShareUrl(awemeId, kind) {
+  return 'https://www.iesdouyin.com/share/' + (kind === 'video' ? 'video' : 'note') + '/' + awemeId + '/';
+}
+
+/**
+ * 判断作品是图文（note）还是视频（video），决定抓哪个干净地址。
+ * 依次看：输入链接里的 /note/ 或 /video/、页面里的 /share/note/ 或 /share/video/、
+ * _ROUTER_DATA 里匹配到的条目（有 images 就是图文，有 video.play_addr 就是视频）、
+ * RENDER_DATA 里的 aweme_detail。都看不出来返回 null，调用方默认按 note 抓。
+ */
+function detectDouyinShareKind(inputUrl, html, awemeId, routerData, renderData) {
+  const url = String(inputUrl || '');
+  if (/\/note\//.test(url)) return 'note';
+  if (/\/video\//.test(url)) return 'video';
+  const h = String(html || '');
+  if (h.indexOf('/share/note/') !== -1) return 'note';
+  if (h.indexOf('/share/video/') !== -1) return 'video';
+  if (routerData) {
+    const item = findNoteItem(routerData, awemeId);
+    if (item) {
+      if (Array.isArray(item.images) && item.images.length) return 'note';
+      if (item.video && item.video.play_addr) return 'video';
+    }
+  }
+  if (renderData) {
+    const detail = deepFind(renderData, (o) => o && o.aweme_detail && typeof o.aweme_detail === 'object');
+    const found = detail ? detail.aweme_detail : deepFind(renderData, (o) => o && o.play_addr && o.author);
+    if (found) {
+      if (Array.isArray(found.images) && found.images.length) return 'note';
+      if (found.video && found.video.play_addr) return 'video';
+    }
+  }
+  if (/\/note\//.test(h)) return 'note';
+  if (/\/video\//.test(h)) return 'video';
+  return null;
+}
+
+/** 纯函数：从一份分享页 HTML 里试着解析出作品（_ROUTER_DATA / RENDER_DATA / videoInfoRes）。 */
+function tryParseDouyinPageHtml(html, awemeId, resolved) {
+  if (!html) return null;
+  const routerData = extractBalancedJson(html, '_ROUTER_DATA');
+  if (routerData) {
+    const n = parseDouyinNoteData(routerData, awemeId, resolved);
+    if (n) return n;
+  }
+  const renderData =
+    extractBalancedJson(html, 'RENDER_DATA') || extractBalancedJson(html, '__INIT_PROPS__');
+  if (renderData) {
+    const n = parseDouyinVideoData(renderData, awemeId, resolved);
+    if (n) return n;
+  }
+  // 干净分享页上 videoInfoRes 单独成段时也试一次（结构未知，复用上面两种解析）。
+  const videoInfo = extractBalancedJson(html, 'videoInfoRes');
+  if (videoInfo) {
+    const n1 = parseDouyinNoteData(videoInfo, awemeId, resolved);
+    if (n1) return n1;
+    const n2 = parseDouyinVideoData(videoInfo, awemeId, resolved);
+    if (n2) return n2;
+  }
+  return null;
+}
+
+/** 带 ttwid Cookie 抓一次干净分享页，拿到数据就返回解析结果，否则返回 null。 */
+async function fetchDouyinSharePage(awemeId, kind, ttwid, resolved) {
+  const url = douyinShareUrl(awemeId, kind);
+  const headers = defaultHeaders('https://www.douyin.com/');
+  // 注意：微信可能改写 / 忽略 Cookie 请求头，以真机实际发出的为准。
+  headers.Cookie = 'ttwid=' + ttwid;
+  try {
+    const r = await getText(url, 'https://www.douyin.com/', FETCH_TIMEOUT_MS, headers);
+    if (r.status !== 200) return null;
+    return tryParseDouyinPageHtml(r.text, awemeId, resolved);
+  } catch (e) {
+    return null;
+  }
+}
+
 async function parseDouyin(inputUrl) {
   // 直接请求输入链接：短链会在请求层跟随跳转，返回最终页面 HTML。
+  // 把每一步的状态码都记下来：以前失败都只回一句笼统的“没能读到”，
+  // 真机上到底是短链 403、空壳页还是详情接口 403，根本分不出来，
+  // 才要她再去翻网络面板。记下来后，报错里直接写明是哪一步、回了什么。
   let html = '';
+  let firstStatus = null;
+  let firstError = '';
   try {
     const r = await getText(inputUrl, 'https://www.douyin.com/', FETCH_TIMEOUT_MS);
+    firstStatus = r.status;
     if (r.status === 200) html = r.text;
   } catch (e) {
     html = '';
+    firstError = (e && e.message) || '请求失败';
   }
   const awemeId = extractAwemeIdFromHtml(html) || extractAwemeIdFromUrl(inputUrl);
 
+  let routerData = null;
+  let renderData = null;
   if (html && html.length > 2000) {
-    // 图文帖：_ROUTER_DATA
-    const routerData = extractBalancedJson(html, '_ROUTER_DATA');
-    if (routerData) {
-      const n = parseDouyinNoteData(routerData, awemeId, inputUrl);
-      if (n) return n;
-    }
-    // 视频帖：RENDER_DATA / __INIT_PROPS__
-    const renderData =
+    // 图文帖：_ROUTER_DATA；视频帖：RENDER_DATA / __INIT_PROPS__；干净分享页上
+    // videoInfoRes 单独成段时也试一次。三种都试，哪个有数据算哪个。
+    const n = tryParseDouyinPageHtml(html, awemeId, inputUrl);
+    if (n) return n;
+    routerData = extractBalancedJson(html, '_ROUTER_DATA');
+    renderData =
       extractBalancedJson(html, 'RENDER_DATA') || extractBalancedJson(html, '__INIT_PROPS__');
-    if (renderData) {
-      const n = parseDouyinVideoData(renderData, awemeId, inputUrl);
-      if (n) return n;
+  }
+
+  // 干净分享页（ttwid + Cookie）：短链那步只回空壳页时走这里。先由短链拿到
+  // aweme_id 和类型，再抓 https://www.iesdouyin.com/share/note/<id>/ 或
+  // /share/video/<id>/。取不到数据时重注册一个 ttwid 再试一次；注册失败
+  // （getDouyinTtwid 返回 null）就跳过这步，如实走下面的详情接口和分步报错。
+  if (awemeId) {
+    const kind = detectDouyinShareKind(inputUrl, html, awemeId, routerData, renderData) || 'note';
+    const ttwid = await getDouyinTtwid(false);
+    if (ttwid) {
+      const hit = await fetchDouyinSharePage(awemeId, kind, ttwid, inputUrl);
+      if (hit) return hit;
+      const fresh = await getDouyinTtwid(true);
+      if (fresh && fresh !== ttwid) {
+        const hit2 = await fetchDouyinSharePage(awemeId, kind, fresh, inputUrl);
+        if (hit2) return hit2;
+      }
     }
   }
 
-  // 再试官方详情接口（需要 aweme_id）
+  // 再试官方详情接口（需要 aweme_id；要 a_bogus 签名，不实现签名，只作最后兜底）
+  let detailStatus = null;
   if (awemeId) {
     try {
       const msToken = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
@@ -767,19 +1033,69 @@ async function parseDouyin(inputUrl) {
           Accept: 'application/json, text/plain, */*',
         }
       );
+      detailStatus = r.status;
       if (r.status === 200 && r.data && r.data.aweme_detail) {
         const n = awemeFromDetail(r.data.aweme_detail);
         if (n.videoUrl || (n.images && n.images.length)) return finishDouyin(n, awemeId, inputUrl);
       }
     } catch (e) {
-      // 详情接口失败也如实走到底部的统一报错，不在这里编内容。
+      // 详情接口失败也如实走到底部的分步报错，不在这里编内容。
     }
   }
 
+  // 分步报错：哪一步回了什么就写什么，不再只给一句笼统的“没能读到”。
+  // 空壳页 + 没拿到作品 ID 的老情况保持 note_unavailable，不动已有单测的预期。
+  if (firstStatus === 403) {
+    return {
+      ok: false,
+      errorCode: 'douyin_shortlink_403',
+      error:
+        '抖音短链那步直接回了 403，手机直连被抖音拦了' +
+        (awemeId ? '，带 ttwid 的分享页和详情接口也没拿到数据' : '，还没走到详情接口那步') +
+        '。换个网络或过一会儿再试一次，如果一直这样，把这条报错发我，我再改请求方式。',
+    };
+  }
+  if (firstStatus !== null && firstStatus !== 200) {
+    return {
+      ok: false,
+      errorCode: 'douyin_shortlink_http',
+      error:
+        '抖音短链那步回了 ' +
+        firstStatus +
+        (detailStatus !== null ? '，详情接口那步也没拿到数据' : '，还没走到详情接口那步') +
+        '。换个网络或过一会儿再试一次。',
+    };
+  }
+  if (firstStatus === null && firstError) {
+    return {
+      ok: false,
+      errorCode: 'douyin_shortlink_fail',
+      error: '抖音短链那步请求没发出去（' + firstError + '），还没走到详情接口那步。如果是域名不在白名单里，先在小程序后台把域名加上。',
+    };
+  }
+  if (detailStatus === 403) {
+    return {
+      ok: false,
+      errorCode: 'douyin_detail_403',
+      error: '短链只回了 ' + html.length + ' 字的空壳页，详情接口那步又回了 403：抖音把两条路都拦了。换个网络或过一会儿再试一次。',
+    };
+  }
+  if (detailStatus !== null && detailStatus !== 200) {
+    return {
+      ok: false,
+      errorCode: 'douyin_detail_http',
+      error: '短链只回了 ' + html.length + ' 字的空壳页，详情接口那步回了 ' + detailStatus + '。换个网络或过一会儿再试一次。',
+    };
+  }
   return {
     ok: false,
     errorCode: 'note_unavailable',
-    error: '抖音这次没能读到这条作品的数据，可能是链接已失效，或抖音拦截了本次访问。换个网络或过一会儿再试一次。',
+    error:
+      '抖音这次没能读到这条作品的数据（短链回了 ' +
+      html.length +
+      ' 字的页面' +
+      (awemeId ? '，详情接口也没给数据' : '，也没从链接里拿到作品 ID 去调详情接口') +
+      '），可能是链接已失效，或抖音拦截了本次访问。换个网络或过一会儿再试一次。',
   };
 }
 
@@ -2255,6 +2571,15 @@ module.exports = {
   extractXhsNote,
   parseDouyinNoteData,
   parseDouyinVideoData,
+  tryParseDouyinPageHtml,
+  registerDouyinTtwid,
+  getDouyinTtwid,
+  clearDouyinTtwidCache,
+  parseTtwidFromSetCookie,
+  extractTtwidFromHeaders,
+  isValidTtwid,
+  douyinShareUrl,
+  detectDouyinShareKind,
   finishDouyin,
   finishKuaishou,
   extractKuaishouData,

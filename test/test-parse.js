@@ -115,6 +115,18 @@ const VIDEO_DETAIL = {
   create_time: 1760000000,
 };
 
+const DOUYIN_VIDEO_HTML =
+  '<html><body><!--' +
+  'x'.repeat(2500) +
+  '--><script>window.RENDER_DATA = ' +
+  JSON.stringify({ x: { aweme_detail: VIDEO_DETAIL } }) +
+  '</script></body></html>';
+// 重试用例的图文：同一份 router 数据，只换 aweme_id。
+const DOUYIN_ROUTER_RETRY = JSON.parse(
+  JSON.stringify(DOUYIN_ROUTER).replace(/7712788265308584522/g, '7712788265308584523')
+);
+const DOUYIN_NOTE_HTML_RETRY = DOUYIN_NOTE_HTML.replace(/7712788265308584522/g, '7712788265308584523');
+
 const XHS_STATE = {
   note: {
     noteDetailMap: {
@@ -487,7 +499,23 @@ const WB_INCARNATE =
 
 const weiboShowCalls = {};
 
+// ttwid 单测用的 mock 状态：注册次数、注册失败开关、分享页请求记录（url + Cookie 头）。
+const mockStorage = {};
+let ttwidRegisterCalls = 0;
+let ttwidRegisterShouldFail = false;
+const sharePageRequests = [];
+let sharePageCalls = {};
+
 global.wx = {
+  getStorageSync(key) {
+    return mockStorage[key];
+  },
+  setStorageSync(key, value) {
+    mockStorage[key] = value;
+  },
+  removeStorageSync(key) {
+    delete mockStorage[key];
+  },
   request(opts) {
     const url = opts.url || '';
     const done = (res) => setTimeout(() => opts.success && opts.success(res), 0);
@@ -503,6 +531,98 @@ global.wx = {
     }
     if (url.indexOf('v.douyin.com/P8U6fPHgRn8') !== -1) {
       done({ statusCode: 200, data: DOUYIN_NOTE_HTML, header: {} });
+      return;
+    }
+    // ttwid 注册：每次调用返回不同的 token（第 1 次 A…、第 2 次 B…），供重试用例区分。
+    if (url.indexOf('ttwid.bytedance.com/ttwid/union/register') !== -1) {
+      ttwidRegisterCalls++;
+      if (ttwidRegisterShouldFail) {
+        done({ statusCode: 500, data: { status_code: 1, message: 'fail' }, header: {} });
+        return;
+      }
+      const tag = ttwidRegisterCalls === 1 ? 'A' : 'B';
+      const token = '1|' + tag.repeat(30) + '|1760000000|' + 'a'.repeat(64);
+      done({
+        statusCode: 200,
+        data: { status_code: 0, message: 'union register success' },
+        header: {
+          'Set-Cookie':
+            'ttwid=' + encodeURIComponent(token) + '; Max-Age=31536000; Path=/; Domain=.bytedance.com',
+        },
+      });
+      return;
+    }
+    // 抖音干净分享页：记录每次请求的 url 和 Cookie 头；重试用例第 1 次回空页、第 2 次回整页。
+    if (url.indexOf('www.iesdouyin.com/share/') !== -1) {
+      sharePageRequests.push({
+        url,
+        cookie: (opts.header && (opts.header.Cookie || opts.header.cookie)) || '',
+      });
+      sharePageCalls[url] = (sharePageCalls[url] || 0) + 1;
+      if (url.indexOf('/7712788265308584522/') !== -1) {
+        done({ statusCode: 200, data: DOUYIN_NOTE_HTML, header: {} });
+        return;
+      }
+      if (url.indexOf('/7712788265308584523/') !== -1) {
+        if (sharePageCalls[url] === 1) {
+          done({ statusCode: 200, data: '<html><body>empty shell</body></html>', header: {} });
+        } else {
+          done({ statusCode: 200, data: DOUYIN_NOTE_HTML_RETRY, header: {} });
+        }
+        return;
+      }
+      if (url.indexOf('/7000000000000000001/') !== -1) {
+        done({ statusCode: 200, data: DOUYIN_VIDEO_HTML, header: {} });
+        return;
+      }
+      done({ statusCode: 200, data: '<html><body>empty shell</body></html>', header: {} });
+      return;
+    }
+    // ttwid 用例的短链：只回含 aweme_id 和类型信号的空壳页（<2000 字），首屏解析不到数据。
+    if (url.indexOf('v.douyin.com/ttwidnote') !== -1) {
+      done({
+        statusCode: 200,
+        data: '<html><body>{"aweme_id":"7712788265308584522"} https://www.iesdouyin.com/share/note/7712788265308584522/ </body></html>',
+        header: {},
+      });
+      return;
+    }
+    if (url.indexOf('v.douyin.com/ttwidvideo') !== -1) {
+      done({
+        statusCode: 200,
+        data: '<html><body>{"aweme_id":"7000000000000000001"} https://www.douyin.com/video/7000000000000000001 </body></html>',
+        header: {},
+      });
+      return;
+    }
+    if (url.indexOf('v.douyin.com/ttwidretry') !== -1) {
+      done({
+        statusCode: 200,
+        data: '<html><body>{"aweme_id":"7712788265308584523"} /share/note/7712788265308584523/ </body></html>',
+        header: {},
+      });
+      return;
+    }
+    if (url.indexOf('v.douyin.com/ttwidregfail') !== -1) {
+      done({
+        statusCode: 200,
+        data: '<html><body>{"aweme_id":"9990000000000000001"} /share/note/9990000000000000001/ </body></html>',
+        header: {},
+      });
+      return;
+    }
+    // 抖音 403 分步报错：短链直接 403。
+    if (url.indexOf('v.douyin.com/403test') !== -1) {
+      done({ statusCode: 403, data: '', header: {} });
+      return;
+    }
+    // 抖音 403 分步报错：短链只回空壳页（含作品 ID），详情接口再回 403。
+    if (url.indexOf('v.douyin.com/empty403') !== -1) {
+      done({
+        statusCode: 200,
+        data: '<html><head></head><body>{"aweme_id":"9990000000000000001"}</body></html>',
+        header: {},
+      });
       return;
     }
     if (url.indexOf('v.douyin.com/oW_HDMIMSPU') !== -1) {
@@ -646,6 +766,10 @@ global.wx = {
       return;
     }
     if (url.indexOf('aweme/v1/web/aweme/detail') !== -1) {
+      if (url.indexOf('aweme_id=9990000000000000001') !== -1) {
+        done({ statusCode: 403, data: {}, header: {} });
+        return;
+      }
       done({ statusCode: 200, data: { aweme_detail: VIDEO_DETAIL }, header: {} });
       return;
     }
@@ -1183,6 +1307,152 @@ async function main() {
     !!douyinFlow && douyinFlow.ok === true && douyinFlow.noteType === 'image' && douyinFlow.images.length === 1,
     JSON.stringify(douyinFlow && (douyinFlow.error || douyinFlow))
   );
+
+  const douyin403Flow = await parse.parseNote('https://v.douyin.com/403test/');
+  check(
+    '分步报错：抖音短链回 403 时 errorCode=douyin_shortlink_403、报错写明是短链那步',
+    !!douyin403Flow &&
+      douyin403Flow.ok === false &&
+      douyin403Flow.errorCode === 'douyin_shortlink_403' &&
+      douyin403Flow.error.indexOf('短链那步直接回了 403') !== -1,
+    JSON.stringify(douyin403Flow)
+  );
+
+  const douyinEmpty403Flow = await parse.parseNote('https://v.douyin.com/empty403/');
+  check(
+    '分步报错：短链空壳页 + 详情接口 403 时 errorCode=douyin_detail_403、报错写明两步',
+    !!douyinEmpty403Flow &&
+      douyinEmpty403Flow.ok === false &&
+      douyinEmpty403Flow.errorCode === 'douyin_detail_403' &&
+      douyinEmpty403Flow.error.indexOf('详情接口那步又回了 403') !== -1,
+    JSON.stringify(douyinEmpty403Flow)
+  );
+
+  console.log('--- 抖音 ttwid ---');
+  const TTWID_A = '1|' + 'A'.repeat(30) + '|1760000000|' + 'a'.repeat(64);
+  const TTWID_B = '1|' + 'B'.repeat(30) + '|1760000000|' + 'a'.repeat(64);
+  check(
+    'ttwid 注册响应解析：Set-Cookie 字符串提取 + URL-decode',
+    parse.parseTtwidFromSetCookie(
+      'ttwid=' + encodeURIComponent(TTWID_A) + '; Max-Age=31536000; Path=/; Domain=.bytedance.com'
+    ) === TTWID_A
+  );
+  check(
+    'ttwid 注册响应解析：Set-Cookie 数组 + 小写键名也取得到',
+    parse.extractTtwidFromHeaders({ 'set-cookie': ['session=x; Path=/', 'ttwid=' + encodeURIComponent(TTWID_B) + '; Path=/'] }) === TTWID_B
+  );
+  check(
+    'ttwid 注册响应解析：没有 ttwid / 格式不对时返回 null',
+    parse.parseTtwidFromSetCookie('session=abc; Path=/') === null &&
+      parse.parseTtwidFromSetCookie('ttwid=not-a-token; Path=/') === null &&
+      parse.parseTtwidFromSetCookie(null) === null
+  );
+  check(
+    'ttwid 干净地址选择：note 用 /share/note/<id>/、video 用 /share/video/<id>/',
+    parse.douyinShareUrl('7712788265308584522', 'note') === 'https://www.iesdouyin.com/share/note/7712788265308584522/' &&
+      parse.douyinShareUrl('7000000000000000001', 'video') === 'https://www.iesdouyin.com/share/video/7000000000000000001/'
+  );
+  check(
+    'ttwid 类型判断：链接 /video/、页面 /share/note/、router 图文、render 视频各走各的',
+    parse.detectDouyinShareKind('https://www.douyin.com/video/7000000000000000001', '', '7000000000000000001', null, null) === 'video' &&
+      parse.detectDouyinShareKind('https://v.douyin.com/xxx/', '<a href="/share/note/7712788265308584522/">x</a>', '7712788265308584522', null, null) === 'note' &&
+      parse.detectDouyinShareKind('https://v.douyin.com/xxx/', '', '7712788265308584522', DOUYIN_ROUTER, null) === 'note' &&
+      parse.detectDouyinShareKind('https://v.douyin.com/xxx/', '', '7000000000000000001', null, { x: { aweme_detail: VIDEO_DETAIL } }) === 'video' &&
+      parse.detectDouyinShareKind('https://v.douyin.com/xxx/', '', '1', null, null) === null
+  );
+
+  // 注册 + 缓存：注册一次进 wx 存储，第二次取用缓存不再注册。
+  parse.clearDouyinTtwidCache();
+  ttwidRegisterCalls = 0;
+  const registered = await parse.registerDouyinTtwid();
+  check('ttwid 注册成功返回 token、注册只调一次', registered === TTWID_A && ttwidRegisterCalls === 1, registered);
+  const cached = await parse.getDouyinTtwid(false);
+  check('ttwid 缓存命中：第二次取不再注册', cached === TTWID_A && ttwidRegisterCalls === 1, String(cached));
+  parse.clearDouyinTtwidCache();
+  check('ttwid 清缓存后缓存失效、重新注册拿到新 token', (await parse.getDouyinTtwid(false)) === TTWID_B && ttwidRegisterCalls === 2);
+
+  // 全流程：短链空壳页 → 注册 → 带 Cookie 抓干净 note 页 → 呆呆颠图文。
+  parse.clearDouyinTtwidCache();
+  ttwidRegisterCalls = 0;
+  sharePageRequests.length = 0;
+  const ttwidNoteFlow = await parse.parseNote('https://v.douyin.com/ttwidnote/');
+  check(
+    '全流程：ttwid 图文短链经干净分享页解析成功、作者是呆呆颠',
+    !!ttwidNoteFlow && ttwidNoteFlow.ok === true && ttwidNoteFlow.noteType === 'image' && ttwidNoteFlow.author.name === '呆呆颠' && ttwidNoteFlow.images.length === 1,
+    JSON.stringify(ttwidNoteFlow && (ttwidNoteFlow.error || ttwidNoteFlow))
+  );
+  check(
+    '全流程：ttwid 图文抓的是干净 /share/note/ 地址、请求头带了 Cookie: ttwid=',
+    sharePageRequests.length === 1 &&
+      sharePageRequests[0].url === 'https://www.iesdouyin.com/share/note/7712788265308584522/' &&
+      sharePageRequests[0].cookie === 'ttwid=' + TTWID_A,
+    JSON.stringify(sharePageRequests)
+  );
+  check('全流程：ttwid 图文只注册一次', ttwidRegisterCalls === 1, '注册次数 ' + ttwidRegisterCalls);
+  const ttwidNoteFlow2 = await parse.parseNote('https://v.douyin.com/ttwidnote/');
+  check(
+    '全流程：ttwid 缓存复用，第二次解析不再注册',
+    !!ttwidNoteFlow2 && ttwidNoteFlow2.ok === true && ttwidRegisterCalls === 1,
+    '注册次数 ' + ttwidRegisterCalls
+  );
+
+  // 全流程：视频短链空壳页 → 干净 /share/video/ 地址 → 视频帖、无水印地址。
+  parse.clearDouyinTtwidCache();
+  ttwidRegisterCalls = 0;
+  sharePageRequests.length = 0;
+  const ttwidVideoFlow = await parse.parseNote('https://v.douyin.com/ttwidvideo/');
+  check(
+    '全流程：ttwid 视频短链经干净 /share/video/ 页解析成功、video 地址是无水印 play',
+    !!ttwidVideoFlow && ttwidVideoFlow.ok === true && ttwidVideoFlow.noteType === 'video' &&
+      !!ttwidVideoFlow.video && ttwidVideoFlow.video.url === 'https://aweme.snssdk.com/aweme/v1/play/?video_id=vid001',
+    JSON.stringify(ttwidVideoFlow && (ttwidVideoFlow.error || ttwidVideoFlow))
+  );
+  check(
+    '全流程：ttwid 视频抓的是干净 /share/video/ 地址且带 Cookie',
+    sharePageRequests.length === 1 &&
+      sharePageRequests[0].url === 'https://www.iesdouyin.com/share/video/7000000000000000001/' &&
+      sharePageRequests[0].cookie === 'ttwid=' + TTWID_A,
+    JSON.stringify(sharePageRequests)
+  );
+
+  // 全流程：干净页第 1 次空数据 → 重注册一次（token 从 A 换成 B）再抓 → 成功。
+  parse.clearDouyinTtwidCache();
+  ttwidRegisterCalls = 0;
+  sharePageRequests.length = 0;
+  sharePageCalls = {};
+  const ttwidRetryFlow = await parse.parseNote('https://v.douyin.com/ttwidretry/');
+  check(
+    '全流程：ttwid 空数据时重注册一次再试，最终解析成功',
+    !!ttwidRetryFlow && ttwidRetryFlow.ok === true && ttwidRetryFlow.author.name === '呆呆颠',
+    JSON.stringify(ttwidRetryFlow && (ttwidRetryFlow.error || ttwidRetryFlow))
+  );
+  check(
+    '全流程：ttwid 空数据重试共注册 2 次、干净页抓了 2 次、第二次换了新 token',
+    ttwidRegisterCalls === 2 &&
+      sharePageRequests.length === 2 &&
+      sharePageRequests[0].cookie === 'ttwid=' + TTWID_A &&
+      sharePageRequests[1].cookie === 'ttwid=' + TTWID_B,
+    JSON.stringify({ ttwidRegisterCalls, sharePageRequests })
+  );
+
+  // 全流程：注册失败 → 不抓干净页、不编内容，如实走老报错（详情接口 403）。
+  parse.clearDouyinTtwidCache();
+  ttwidRegisterCalls = 0;
+  sharePageRequests.length = 0;
+  ttwidRegisterShouldFail = true;
+  const ttwidRegFailFlow = await parse.parseNote('https://v.douyin.com/ttwidregfail/');
+  ttwidRegisterShouldFail = false;
+  check(
+    '全流程：ttwid 注册失败时走老报错 errorCode=douyin_detail_403、不编内容',
+    !!ttwidRegFailFlow && ttwidRegFailFlow.ok === false && ttwidRegFailFlow.errorCode === 'douyin_detail_403',
+    JSON.stringify(ttwidRegFailFlow)
+  );
+  check(
+    '全流程：ttwid 注册失败时只注册 1 次、没去抓干净分享页',
+    ttwidRegisterCalls === 1 && sharePageRequests.length === 0,
+    JSON.stringify({ ttwidRegisterCalls, sharePageRequests })
+  );
+  parse.clearDouyinTtwidCache();
 
   const xhsFlow = await parse.parseNote('https://xhslink.cn/o/8qrcTwq4tpK');
   check('全流程：小红书短链直连解析成功', !!xhsFlow && xhsFlow.ok === true, JSON.stringify(xhsFlow && xhsFlow.error));
