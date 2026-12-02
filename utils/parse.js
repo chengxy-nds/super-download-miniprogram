@@ -745,9 +745,10 @@ function extractAwemeIdFromUrl(url) {
 // cookie 也拿不到 videoInfoRes，所以必须先由短链拿到 aweme_id 和类型，再抓干净地址。
 // 详情接口（aweme/v1/web/aweme/detail）要 a_bogus 签名，不实现签名；ttwid + 分享页
 // SSR 这条路不需要签名，详情接口只保留作最后兜底。
-// 注意：postJson 丢响应头，拿不到 Set-Cookie，所以注册处直接用 wxRequest 拿 header。
-// 另注意：wx.request 的响应头里 Set-Cookie 是否可读、发 Cookie 请求头时微信是否改写 /
-// 忽略，都是不确定的——代码里照常发，真机结果以用户实测为准。
+// 注意：postJson 丢响应头，拿不到 Set-Cookie，所以注册处直接用 wxRequest 拿响应。
+// 另注意：微信官方文档里，服务器返回的 cookie 在 res.cookies（字符串数组，基础库
+// 2.10.0+），res.header 里未必有 Set-Cookie——2026-12-02 真机前模拟器上注册后仍
+// 403，就是因为代码只读了 res.header。两处都要读，cookies 优先。
 
 const TTWID_REGISTER_URL = 'https://ttwid.bytedance.com/ttwid/union/register/';
 const TTWID_STORAGE_KEY = 'super_download_douyin_ttwid';
@@ -848,6 +849,19 @@ function extractTtwidFromHeaders(headers) {
 }
 
 /**
+ * 从一次 wx.request 完整响应里取 ttwid：先读官方文档的 res.cookies（字符串数组），
+ * 没有再读 res.header 里的 Set-Cookie。两处都没有返回 null，不编一个假 token。
+ */
+function extractTtwidFromResponse(res) {
+  const r = res || {};
+  if (Array.isArray(r.cookies) && r.cookies.length) {
+    const v = parseTtwidFromSetCookie(r.cookies);
+    if (v) return v;
+  }
+  return extractTtwidFromHeaders(r.header || {});
+}
+
+/**
  * 注册一个 ttwid：POST ttwid.bytedance.com/ttwid/union/register/，
  * 成功返回 { status_code: 0, message: 'union register success', ... }，
  * 响应头 Set-Cookie 里有 ttwid=<URL 编码值>。
@@ -878,7 +892,7 @@ async function registerDouyinTtwid() {
   }
   if (!res || res.statusCode !== 200) return null;
   if (!res.data || res.data.status_code !== 0) return null;
-  const ttwid = extractTtwidFromHeaders(res.header || {});
+  const ttwid = extractTtwidFromResponse(res);
   if (!ttwid) return null;
   writeStoredTtwid({ value: ttwid, savedAt: Date.now() });
   return ttwid;
@@ -2743,6 +2757,7 @@ module.exports = {
   clearDouyinTtwidCache,
   parseTtwidFromSetCookie,
   extractTtwidFromHeaders,
+  extractTtwidFromResponse,
   isValidTtwid,
   douyinShareUrl,
   detectDouyinShareKind,

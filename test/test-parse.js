@@ -539,6 +539,7 @@ let biliViewCalls = {};
 const mockStorage = {};
 let ttwidRegisterCalls = 0;
 let ttwidRegisterShouldFail = false;
+let ttwidRegisterViaCookies = false;
 const sharePageRequests = [];
 let sharePageCalls = {};
 
@@ -578,6 +579,16 @@ global.wx = {
       }
       const tag = ttwidRegisterCalls === 1 ? 'A' : 'B';
       const token = '1|' + tag.repeat(30) + '|1760000000|' + 'a'.repeat(64);
+      if (ttwidRegisterViaCookies) {
+        // 微信官方行为：cookie 在 res.cookies 数组里，header 里没有 Set-Cookie。
+        done({
+          statusCode: 200,
+          data: { status_code: 0, message: 'union register success' },
+          header: {},
+          cookies: ['ttwid=' + encodeURIComponent(token) + '; Max-Age=31536000; Path=/'],
+        });
+        return;
+      }
       done({
         statusCode: 200,
         data: { status_code: 0, message: 'union register success' },
@@ -1423,6 +1434,31 @@ async function main() {
       parse.parseTtwidFromSetCookie('ttwid=not-a-token; Path=/') === null &&
       parse.parseTtwidFromSetCookie(null) === null
   );
+  check(
+    'ttwid 注册响应解析：res.cookies 数组里有 ttwid、header 为空时也取得到',
+    parse.extractTtwidFromResponse({
+      header: {},
+      cookies: ['session=x; Path=/', 'ttwid=' + encodeURIComponent(TTWID_B) + '; Max-Age=31536000; Path=/'],
+    }) === TTWID_B
+  );
+  check(
+    'ttwid 注册响应解析：只有 header Set-Cookie 时仍取得到、两处都没有返回 null',
+    parse.extractTtwidFromResponse({
+      header: { 'Set-Cookie': 'ttwid=' + encodeURIComponent(TTWID_A) + '; Path=/' },
+    }) === TTWID_A && parse.extractTtwidFromResponse({ header: {}, cookies: [] }) === null &&
+      parse.extractTtwidFromResponse({}) === null
+  );
+  // 注册走 res.cookies 通道：header 里没有 Set-Cookie，注册仍成功。
+  parse.clearDouyinTtwidCache();
+  ttwidRegisterCalls = 0;
+  ttwidRegisterViaCookies = true;
+  const registeredViaCookies = await parse.registerDouyinTtwid();
+  check(
+    'ttwid 注册走 res.cookies 通道：header 无 Set-Cookie 时注册仍返回 token',
+    registeredViaCookies === TTWID_A && ttwidRegisterCalls === 1,
+    String(registeredViaCookies)
+  );
+  ttwidRegisterViaCookies = false;
   check(
     'ttwid 干净地址选择：note 用 /share/note/<id>/、video 用 /share/video/<id>/',
     parse.douyinShareUrl('7712788265308584522', 'note') === 'https://www.iesdouyin.com/share/note/7712788265308584522/' &&
