@@ -1154,7 +1154,7 @@ async function main() {
     biliFin64 && typeof biliFin64.qualityNote === 'string' && biliFin64.qualityNote.indexOf('720P') !== -1,
     biliFin64 && biliFin64.qualityNote
   );
-  check('B 站 finish 音频在视频里、无需单独下载', biliFin64 && biliFin64.audioUrl === null && biliFin64.audioNote.indexOf('音画已合一') !== -1);
+  check('B 站 finish 音频在视频里、无需单独下载', biliFin64 && biliFin64.audioUrl === null && biliFin64.audioNote.indexOf('音频已在视频里') !== -1);
   const biliFin80 = parse.finishBilibili(bili2p, biliStream80);
   check('B 站 finish 1080P 时 qualityNote 为 null', biliFin80 && biliFin80.qualityNote === null);
   const biliFinDash = parse.finishBilibili(bili2p, biliDash);
@@ -1378,7 +1378,7 @@ async function main() {
     wbFinLow && typeof wbFinLow.videoNote === 'string' && wbFinLow.videoNote.indexOf('≤720P') !== -1,
     wbFinLow && wbFinLow.videoNote
   );
-  check('微博 finish 有视频时 audioNote 说明音频在视频里', wbFinLow && wbFinLow.audioUrl === null && wbFinLow.audioNote.indexOf('视频本身带声音') !== -1);
+  check('微博 finish 有视频时 audioNote 说明音频在视频里', wbFinLow && wbFinLow.audioUrl === null && wbFinLow.audioNote.indexOf('音频在视频里') !== -1);
   const wbFinHd = parse.finishWeibo(
     { body: 'x', authorName: 'a', authorAvatar: '', authorId: '', images: [], video: { url: 'https://x/hd.mp4', qualityLabel: '高清', sourceKey: 'stream_url_hd', height: null }, coverUrl: null, tags: [] },
     '1',

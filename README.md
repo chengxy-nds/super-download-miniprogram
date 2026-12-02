@@ -8,17 +8,25 @@
 
 ```
 super-download-miniprogram/
-├── app.json                 小程序配置（首页 pages/index/index）
+├── app.json                 小程序配置（自定义 tabBar：解析 / 历史；结果页 pages/result/result）
 ├── app.js                   全局数据（版本号、Vercel 兜底地址）
-├── app.wxss                 全局样式
+├── app.wxss                 全局样式（共用按钮、提示条）
+├── custom-tab-bar/          自定义 tabBar（解析 / 历史；两个图标纯 CSS 画，无图片文件）
 ├── project.config.json      项目配置（appid 先用 touristappid 占位）
 ├── sitemap.json             不允许被微信搜索收录
-├── pages/index/             首页：index.wxml / index.wxss / index.js / index.json
+├── pages/index/             首页：只有解析入口（index.wxml / index.wxss / index.js / index.json）
+├── pages/result/            结果页：状态 + 大号数字 + 下载动作 + 视频/图片 + 文案沉底
+├── pages/history/           历史页：tabBar 第二栏，白卡列表
 ├── utils/parse.js           解析核心（小红书 / 抖音图文 / 动图 / 视频 / 高清原图探测）
-├── utils/copytxt.js         文案存 .txt（拼内容、写本地文件、打开文档）
+├── utils/copytxt.js         文案存 .txt（拼内容、写本地文件、打开文档；按钮按手机规则隐藏，功能代码还在）
+├── utils/store.js           当前解析结果共享 store（首页放、结果页读）
+├── utils/toast.js           提示条混入（首页、结果页共用）
+├── utils/history.js         解析历史本地存储 + 历史 tab 角标
 ├── test/test-parse.js       Node 单测（mock wx，跑合成数据用例）
 └── README.md                本文件
 ```
+
+注意：仓库只放文本文件。tabBar 用的是自定义组件，两个图标（放大镜、时钟）都是纯 CSS 画的，不依赖图片文件——推送工具推不了二进制文件，图片类资源不要直接进仓库。
 
 解析能力与独立站 v1.1.0 一致：小红书读 `__INITIAL_STATE__` 的 `noteDetailMap`；抖音先由短链拿到作品 id 和类型（图文还是视频），再带 `ttwid` Cookie 抓干净分享页 `https://www.iesdouyin.com/share/note/<id>/` 或 `/share/video/<id>/` 读 `_ROUTER_DATA` / `RENDER_DATA`（空数据时重注册一个 ttwid 再试一次；注册失败如实走老报错；详情接口要 `a_bogus` 签名，只作最后兜底，不实现签名），`play_addr` 里 `playwm` 转 `play` 得无水印原地址；抖音图文走 share/note 通道（读 `_ROUTER_DATA`，按 `aweme_id` 匹配）；抖音动图每张图的 `video.play_addr` 提取成无水印 mp4（界面标“动图”）；小红书 Live 照片每张同时解析 `liveVideoUrl`（界面标“Live”）；快手短链跟随跳转后读移动分享页 `m.gifshow.com/fw/photo/<id>` 的内嵌 JSON，`mainMvUrls` 是无水印 mp4，`caption` 是文案，`userName` 是作者，`coverUrls` 是封面，`audioUrls` 是背景音乐 m4a，图集无官方字段名、通用抓取不到时明确报“该作品图片暂不支持”，反爬短 JSON 明确报 blocked；哔哩哔哩用 BV 号调 `api.bilibili.com/x/web-interface/view` 取标题、UP 主、简介、封面、分 P（cid），被拦时改读视频页 `__INITIAL_STATE__.videoData` 兜底，再用 `x/player/playurl?platform=html5&high_quality=1` 取单文件 MP4（音画已合一），分 P 列表可切换（默认第 1 个），匿名清晰度按实际返回写（实测有 720P 也有 1080P），直链有效期短、现解析现下载，DASH 分轨不合并；微博先跑访客会话 `POST visitor.passport.weibo.cn/visitor/genvisitor2` 取 `SUB`/`SUBP` 再调 `m.weibo.cn/statuses/show`（bid 是 base62 短码，按规则转 mid；`t.cn` / `mapp` 短链从跳转后页面找帖子 id，找不到交服务器兜底），取 `raw_text`（无则 `text` 去标签）、作者、九宫格 `pics[].large.url`（`pic_num>9` 重调取全量）、长文补调 `statuses/extend`、视频按 `mp4_720p_mp4 → stream_url_hd → mp4_hd_mp4 → stream_url → mp4_ld_mp4` 取 ≤720p、转发帖递归，有视频时再跑 `weibo.com` 访客流程 + `ajax` 的 `playback_list` 取高清（只在更清晰时替换），遇 418 退避重试；微博没有单独的音频取法，音频在视频文件里；图片逐张去 `ci.xiaohongshu.com` / `sns-img-bd` / `sns-img-al` 探测高清原图，实测像素与声明尺寸完全一致才算原图，否则标“预览图（1080）”。失败时如实返回原因，不编造内容。
 
@@ -150,16 +158,17 @@ B 站视频直链的子域名也按实际出现的补加（`upos-*` 镜像域名
 检查清单：
 
 - [ ] 两条链接都能解析出标题、作者、文案和图片；第 1 条应为 1 张图，标记为原图或预览图（以实测像素为准）。
+- [ ] 解析成功跳到结果页（独立一页）：顶部是“解析成功”绿标签 + 大号数字，作者标题、下载按钮、图片，文案沉底；点顶部“← 重新解析”回首页，输入框是空的。
 - [ ] B 站两条链接都能解析出标题、UP 主、简介、封面和视频；第 5 条应显示 2 个分 P，切换到 P2 后视频是 P2 的内容；分 P 名、时长、清晰度与 B 站 App 里一致。
-- [ ] B 站视频点“下载视频”能存进相册；注意直链有效期短，解析后尽快下载，隔久了要重新解析一次。
+- [ ] B 站视频点“下载视频”能存进相册；注意直链有效期短，解析后尽快下载，隔久了要重新解析一次；从历史页点一条 B 站记录进结果页时也会重新解析拿新直链。
 - [ ] 点单张“保存”，相册里出现这张图；提示里写明了文件名和大小。
 - [ ] 有视频的帖子点“下载视频”，视频存进相册。
 - [ ] 点“全部下载”，提示条逐张走进度，最后提示完成；失败的张数如实报出来。
 - [ ] 点“复制文案”，粘贴到别处能看到标题 + 正文 + 标签。
-- [ ] 点“保存文案 .txt”，文档打开，里面是标题 + 正文 + 标签 + 原链接；再从打开的文档里用系统分享菜单另存或分享（见第 6 节的限制说明）。
-- [ ] 解析历史默认是收起的，展开后能看到记录，点记录能回到那次结果。
+- [ ] 底栏点“历史”进历史页，点一条记录进它的结果页；单条右边的“删除”删一条，右上角“清空历史”清掉全部；历史 tab 上的角标数字和条数一致。
+- [ ] “保存文案 .txt”按钮按手机规则隐藏了（网页端保留），结果页里没有这个按钮；功能代码和单测还在，需要时恢复一行 wxml 即可。
 - [ ] 故意用一条已失效的链接，确认报错是诚实的失败原因，没有编出假内容。
-- [ ] 如果某次显示“手机直连没读到，已改用服务器解析”，说明直连那次被拦了、兜底接手了，这是正常现象。
+- [ ] 如果某次结果页显示“已改用服务器解析”，说明直连那次被拦了、兜底接手了，这是正常现象。
 
 ## 5. 提审注意事项
 
@@ -175,7 +184,7 @@ B 站视频直链的子域名也按实际出现的补加（`upos-*` 镜像域名
 - **B 站补充**：`view` 接口在机房 IP 上会被 `-412` 拦截（2026-12-01 沙箱 3/3 被拦），工具会改读视频页兜底；手机网络下哪条通以真机实测为准。匿名清晰度按视频而定（实测有 720P 也有 1080P），1080P+ / 大会员内容匿名拿不到；直链约 25 分钟后可能失效，解析后尽快下载；DASH 分轨不合并；B 站图文 / 专栏不在视频解析路径内。`b23.tv` 短链只在单测里用合成数据覆盖过跳转识别，没有真实短链可验。
 - **手机 IP 也偶尔会被拦**：小程序请求从手机网络发出，被拦概率比机房 IP 小很多，但不是零。直连失败时会再走 Vercel 服务器兜底；两条都失败就如实报错，换个网络或过一会儿再试。
 - **小程序审核有被拒风险**：去水印、解析下载是敏感类目，工具本身不违法，但已有法院判例认定突破平台下载限制的去水印工具构成不正当竞争、判赔。微信对工具类小程序审核偏严，有被拒或之后被下架的可能。第 5 节的做法能降低风险，不能保证一定过审。
-- **文案 .txt 不能直接下载到系统“文件”App**：小程序没有网页那样的下载能力。“保存文案 .txt”是先把标题 + 正文 + 标签 + 原链接写成一个 .txt，存到小程序本地用户目录（文件名用标题前 30 字，非法字符去掉，空标题时叫“文案.txt”），再用 `wx.openDocument` 打开；打开后请在系统分享菜单里自行保存 / 分享。另外 `wx.openDocument` 对 txt 的支持以真机实测为准，如果真机上打不开，会有明确的失败提示（不是静默失败），备选方案是改走分享文件。
+- **文案 .txt 不能直接下载到系统“文件”App**：小程序没有网页那样的下载能力。“保存文案 .txt”是先把标题 + 正文 + 标签 + 原链接写成一个 .txt，存到小程序本地用户目录（文件名用标题前 30 字，非法字符去掉，空标题时叫“文案.txt”），再用 `wx.openDocument` 打开；打开后请在系统分享菜单里自行保存 / 分享。另外 `wx.openDocument` 对 txt 的支持以真机实测为准，如果真机上打不开，会有明确的失败提示（不是静默失败），备选方案是改走分享文件。**按钮按手机规则隐藏**：结果页里不放“保存文案 .txt”按钮（网页端保留）；`utils/copytxt.js`、结果页的 `onSaveCopyTxt` 方法和单测都还在，需要时恢复一行 wxml 即可。
 - **音频进不了相册**：相册只能存图片和视频。音频用“下载音频”会存到小程序本地文件，并在提示里如实说明去向。
 - **没有打包 ZIP**：小程序里无法生成 ZIP，全部下载是逐张存进相册；动图 / Live 视频请点单张按钮保存。
 - **User-Agent 可能被微信改写**：代码里按手机 UA 发请求，但微信可能改写请求头，以真机实际发出的为准；决定解析成败的关键是请求从手机网络发出，而不是 UA 字符串本身。
@@ -188,11 +197,16 @@ B 站视频直链的子域名也按实际出现的补加（`upos-*` 镜像域名
 node --check app.js
 node --check utils/parse.js
 node --check utils/copytxt.js
+node --check utils/store.js
+node --check utils/toast.js
+node --check utils/history.js
 node --check pages/index/index.js
+node --check pages/result/result.js
+node --check pages/history/history.js
 node --check test/test-parse.js
 
 # 全部 JSON 校验
-node -e "for (const f of ['app.json','project.config.json','sitemap.json','pages/index/index.json']) JSON.parse(require('fs').readFileSync(f,'utf8')); console.log('JSON OK')"
+node -e "for (const f of ['app.json','project.config.json','sitemap.json','pages/index/index.json','pages/result/result.json','pages/history/history.json']) JSON.parse(require('fs').readFileSync(f,'utf8')); console.log('JSON OK')"
 
 # 单测（mock wx，合成数据用例 + 一次真实 Vercel 兜底调用，只记录结果）
 node test/test-parse.js
