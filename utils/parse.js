@@ -24,8 +24,10 @@
  *   mainMvUrls[0].url 是无水印 mp4，caption 是文案，userName 是作者，
  *   coverUrls[0].url 是封面，audioUrls[0].url 是背景音乐 m4a；图集无官方字段名，
  *   通用抓取不到就明确报“该作品图片暂不支持”；反爬短 JSON 明确报 blocked。
- * - 哔哩哔哩：BV 号是作品 id；元信息优先调 view 接口（仅 User-Agent，不加
- *   Referer / Cookie；-400 有限次重试，-412 直接走页面兜底），被拦时改读视频页
+ * - 哔哩哔哩：BV 号是作品 id；元信息优先调 view 接口（带 buvid3 游客 Cookie；
+ *   无 Cookie 时 view 在机房 IP 上 3/3 返回 -412，带 buvid3 后返回 code 0；
+ *   -400 有限次重试，空数据 / -412 重注册一次再试，网络失败重试一次，仍失败
+ *   走页面兜底），被拦时改读视频页
  *   __INITIAL_STATE__.videoData；取流用 platform=html5&high_quality=1 取单文件
  *   MP4（不做 DASH 合并）；分 P 列表展示、可选分 P（默认第 1 个）；匿名清晰度
  *   按视频而定，结果里写实际返回的清晰度；直链有效期短，现解析现下载。
@@ -1362,13 +1364,27 @@ async function parseKuaishou(inputUrl) {
 // 与独立站 api/parse.js 同步（同一份逻辑，wx.request 版）：
 // - 分享短链 https://b23.tv/xxxxx 跟随跳转得 BV 号页面；长链
 //   https://www.bilibili.com/video/BVxxxxxxxx，分 P 带 ?p=2。BV 号就是作品 id。
-// - 元信息优先调 view 接口（仅 User-Agent，不加 Referer / Cookie；-400 有限次
-//   重试；-412 不重试，直接走页面兜底）。
+// - 元信息优先调 view 接口（带 buvid3 游客 Cookie；-400 有限次重试；
+//   空数据 / -412 重注册一次再试，网络失败重试一次，仍失败走页面兜底）。
 //   GET https://api.bilibili.com/x/web-interface/view?bvid=<BV>
+// - buvid3（2026-12-02 沙箱实测）：无 Cookie 时 view 接口在机房 IP 上 3/3
+//   返回 HTTP 412（HTML 报错页，3.4KB），带 Cookie: buvid3=<值> 后返回 HTTP 200、
+//   code 0，含完整元数据；故障链接 b23.tv/EetHvFl（BV1dhyrzME9J，标题
+//   “多 动 症 4.0（宋老虎番外篇）”，UP 主 岩罗Crv，1 个分 P，cid 44063850757，
+//   约 184 秒）即用此法验证通过。buvid3 向
+//   https://api.bilibili.com/x/frontend/finger/spi 注册（无需登录、无需签名），
+//   取返回 data.b_3；缓存约 180 天（与 ttwid 同口径），wx 存储不可用时内存兜底。
+//   注册失败或重注册后仍 -412 时如实走页面兜底 / bili_blocked，不编内容。
+//   第一次带 Cookie 的请求曾出现一次 HTTP 000 超时，重试即成功，所以网络失败
+//   也重试一次。取流 playurl 带不带 Cookie 都返回 code 0（本条视频匿名最高
+//   720P），所以 buvid3 只加在 view 调用上，playurl 保持原样不动。
+//   注意：wx.request 的 Cookie 请求头是否被微信改写 / 忽略不确定，代码里照常发，
+//   真机结果以用户实测为准。
 // - 页面兜底：GET https://www.bilibili.com/video/<BV>，读
 //   __INITIAL_STATE__.videoData（标题、简介、UP 主、封面、分 P cid）。
 //   沙箱实测（2026-12-01）：view 接口在机房 IP 上 3/3 返回 -412，视频页 4/4
-//   返回 200 且 videoData 完整；手机网络下哪条通以真机实测为准，两条路互补。
+//   返回 200 且 videoData 完整；2026-12-02 起 view 改走 buvid3（见上），视频页
+//   兜底不动；手机网络下哪条通以真机实测为准，两条路互补。
 // - 取流：GET https://api.bilibili.com/x/player/playurl?bvid=<BV>&cid=<CID>
 //   &qn=80&platform=html5&high_quality=1（不带 fnval=16），返回单文件
 //   progressive MP4（data.durl，音画已合一），无需 ffmpeg 合并。
@@ -1624,11 +1640,14 @@ function safeJsonParse(text) {
   }
 }
 
-/** 调 B 站 JSON 接口：只发 User-Agent（不加 Referer / Cookie）。微信可能改写请求头，以真机为准。 */
-async function getBilibiliJson(url, timeoutMs) {
+/** 调 B 站 JSON 接口：只发 User-Agent；view 调用多发 Cookie: buvid3=<值>（playurl 不发）。微信可能改写请求头，以真机为准。 */
+async function getBilibiliJson(url, timeoutMs, buvid3) {
+  const headers = { 'User-Agent': BILIBILI_UA };
+  // 注意：微信可能改写 / 忽略 Cookie 请求头，以真机实际发出的为准。
+  if (buvid3) headers.Cookie = 'buvid3=' + buvid3;
   let r;
   try {
-    r = await getJson(url, { 'User-Agent': BILIBILI_UA }, timeoutMs || FETCH_TIMEOUT_MS);
+    r = await getJson(url, headers, timeoutMs || FETCH_TIMEOUT_MS);
   } catch (e) {
     return { status: 0, json: null, error: (e && e.message) || 'network' };
   }
@@ -1636,6 +1655,170 @@ async function getBilibiliJson(url, timeoutMs) {
   const json =
     typeof data === 'string' ? safeJsonParse(data) : data && typeof data === 'object' ? data : null;
   return { status: r.status, json: json };
+}
+
+// ---------- 哔哩哔哩 buvid3 ----------
+// 与抖音 ttwid 同一套缓存写法（见上面 TTWID_*）：wx 存储 + 内存兜底，TTL 约 180 天。
+// buvid3 是 B 站匿名游客凭证（不是登录态），只用来让 view 接口认出这是一次
+// 正常游客访问；token 值只进 wx 存储 / 内存，绝不写进任何文件或仓库。
+
+const BUVID3_SPI_URL = 'https://api.bilibili.com/x/frontend/finger/spi';
+const BUVID3_STORAGE_KEY = 'super_download_bilibili_buvid3';
+const BUVID3_TTL_MS = 180 * 24 * 3600 * 1000; // 约 180 天；与 ttwid 缓存同口径
+let memoryBuvid3 = null; // wx 存储不可用时（例如 Node 单测）的内存兜底
+
+/** buvid3 格式：UUID 形十六进制 + infoc 后缀，如 4CE0F791-…-…infoc。 */
+function isValidBuvid3(value) {
+  return (
+    typeof value === 'string' &&
+    /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}infoc$/.test(value)
+  );
+}
+
+function normalizeStoredBuvid3(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object' && typeof raw.value === 'string') {
+    return { value: raw.value, savedAt: Number(raw.savedAt) || 0 };
+  }
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.value === 'string') {
+        return { value: parsed.value, savedAt: Number(parsed.savedAt) || 0 };
+      }
+    } catch (e) {
+      // 不是 JSON，就当成裸 token 值。
+    }
+    return { value: raw, savedAt: 0 };
+  }
+  return null;
+}
+
+function readStoredBuvid3() {
+  const w = getWx();
+  if (w && typeof w.getStorageSync === 'function') {
+    try {
+      const raw = w.getStorageSync(BUVID3_STORAGE_KEY);
+      if (raw) return normalizeStoredBuvid3(raw);
+    } catch (e) {
+      // 读存储失败就走内存兜底。
+    }
+  }
+  return memoryBuvid3;
+}
+
+function writeStoredBuvid3(entry) {
+  memoryBuvid3 = entry;
+  const w = getWx();
+  if (w && typeof w.setStorageSync === 'function') {
+    try {
+      w.setStorageSync(BUVID3_STORAGE_KEY, entry);
+    } catch (e) {
+      // 写存储失败也不影响本次使用，内存里还有一份。
+    }
+  }
+}
+
+/** 清掉缓存的 buvid3（单测用；小程序里不需要手动清，过期后自动重注册）。 */
+function clearBilibiliBuvid3Cache() {
+  memoryBuvid3 = null;
+  const w = getWx();
+  if (w && typeof w.removeStorageSync === 'function') {
+    try {
+      w.removeStorageSync(BUVID3_STORAGE_KEY);
+    } catch (e) {
+      // 忽略
+    }
+  }
+}
+
+/**
+ * 注册一个 buvid3：GET api.bilibili.com/x/frontend/finger/spi，
+ * 成功返回 {"code":0,"data":{"b_3":"...","b_4":"..."},"message":"ok"}，取 b_3。
+ * 注册成功就缓存并返回 token；任何一步失败都返回 null（调用方如实走老路）。
+ * token 值只进 wx 存储 / 内存，绝不写进任何文件或仓库。
+ */
+async function registerBilibiliBuvid3() {
+  let res;
+  try {
+    res = await wxRequest({
+      url: BUVID3_SPI_URL,
+      method: 'GET',
+      header: { 'User-Agent': BILIBILI_UA },
+      dataType: 'json',
+      timeout: 15000,
+    });
+  } catch (e) {
+    return null;
+  }
+  if (!res || res.statusCode !== 200) return null;
+  if (!res.data || res.data.code !== 0) return null;
+  const buvid3 = res.data.data && res.data.data.b_3;
+  if (!isValidBuvid3(buvid3)) return null;
+  writeStoredBuvid3({ value: buvid3, savedAt: Date.now() });
+  return buvid3;
+}
+
+/** 取 buvid3：缓存有效就用缓存，forceRefresh 或缓存过期 / 无效就重注册。失败返回 null。 */
+async function getBilibiliBuvid3(forceRefresh) {
+  if (!forceRefresh) {
+    const entry = readStoredBuvid3();
+    if (entry && isValidBuvid3(entry.value) && Date.now() - entry.savedAt < BUVID3_TTL_MS) {
+      return entry.value;
+    }
+  }
+  return await registerBilibiliBuvid3();
+}
+
+/**
+ * 调 view 接口取元信息（带 buvid3 Cookie），返回 parseBilibiliViewData 的结果；
+ * 失败时返回 null（调用方走页面兜底）。-404 / 62002 等明确错误直接返回，不再走
+ * 页面兜底（与老逻辑一致）；-400 有限次重试；空数据或 -412 重注册一次 buvid3
+ * 再试；网络失败重试一次；仍失败返回 null，不编内容。
+ */
+async function fetchBilibiliView(bvid, resolved, pageNo) {
+  let buvid3 = await getBilibiliBuvid3(false);
+  let reregistered = false; // 空数据 / -412 时重注册过一次
+  let networkRetried = false; // 网络失败时重试过一次
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const r = await getBilibiliJson(
+      'https://api.bilibili.com/x/web-interface/view?bvid=' + bvid,
+      FETCH_TIMEOUT_MS,
+      buvid3
+    );
+    if (r.json && r.json.code === 0) {
+      return parseBilibiliViewData(r.json, bvid, resolved, pageNo);
+    }
+    if (r.json && r.json.code === -400) {
+      await sleep(600);
+      continue;
+    }
+    // 网络失败（请求没发出去 / 超时）：重试一次，不重注册。
+    if (r.status === 0 && !r.json) {
+      if (!networkRetried) {
+        networkRetried = true;
+        await sleep(600);
+        continue;
+      }
+      return null;
+    }
+    // 空数据或 -412：重注册一次 buvid3 再试；只重注册一次。
+    if (!r.json || r.status === 412 || r.json.code === -412) {
+      if (!reregistered) {
+        reregistered = true;
+        const fresh = await getBilibiliBuvid3(true);
+        if (fresh && fresh !== buvid3) {
+          buvid3 = fresh;
+          await sleep(600);
+          continue;
+        }
+      }
+      return null;
+    }
+    // 其它明确错误（-404 / 62002 / 未知 code）：原样返回。
+    return parseBilibiliViewData(r.json, bvid, resolved, pageNo);
+  }
+  return null;
 }
 
 async function parseBilibili(inputUrl) {
@@ -1673,30 +1856,9 @@ async function parseBilibili(inputUrl) {
     String(inputUrl).match(/[?&]p=(\d+)/) || String(resolved).match(/[?&]p=(\d+)/);
   const pageNo = pMatch ? parseInt(pMatch[1], 10) : 1;
 
-  // 1) 元信息：先调 view 接口（-400 有限次重试；-412 直接走页面兜底）。
-  let base = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const r = await getBilibiliJson(
-      'https://api.bilibili.com/x/web-interface/view?bvid=' + bvid
-    );
-    if (r.json && r.json.code === 0) {
-      base = parseBilibiliViewData(r.json, bvid, resolved, pageNo);
-      break;
-    }
-    if (r.status === 412 || (r.json && r.json.code === -412)) break;
-    if (r.json && r.json.code === -400) {
-      await sleep(600);
-      continue;
-    }
-    if (r.json) {
-      base = parseBilibiliViewData(r.json, bvid, resolved, pageNo);
-      break;
-    }
-    if (attempt < 2) {
-      await sleep(600);
-      continue;
-    }
-  }
+  // 1) 元信息：先调 view 接口（带 buvid3 Cookie；-400 有限次重试；空数据 / -412
+  //    重注册一次再试，网络失败重试一次；仍失败走页面兜底）。
+  let base = await fetchBilibiliView(bvid, resolved, pageNo);
 
   // 2) view 接口被拦 / 失败：读视频页 __INITIAL_STATE__.videoData 兜底。
   //    b23.tv 短链那次请求已经拿到了最终视频页 HTML，直接复用，不再多请求一次。
@@ -2568,6 +2730,10 @@ module.exports = {
   pickBilibiliPart,
   buildBilibiliBase,
   finishBilibili,
+  registerBilibiliBuvid3,
+  getBilibiliBuvid3,
+  clearBilibiliBuvid3Cache,
+  isValidBuvid3,
   extractXhsNote,
   parseDouyinNoteData,
   parseDouyinVideoData,

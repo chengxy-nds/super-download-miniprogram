@@ -261,6 +261,36 @@ const BILI_PAGE_HTML_2P =
 const BILI_VIEW_412 = { code: -412, message: 'request was banned', ttl: 1 };
 const BILI_VIEW_400 = { code: -400, message: '请求错误', ttl: 1 };
 const BILI_VIEW_404 = { code: -404, message: '啥都木有', ttl: 1 };
+// buvid3 用例：故障链接 BV1dhyrzME9J（b23.tv/EetHvFl，2026-12-02 沙箱实测）：
+// 标题“多 动 症 4.0（宋老虎番外篇）”，UP 主 岩罗Crv，1 个分 P，cid 44063850757，约 184 秒。
+const BILI_VIEW_FAULT = {
+  code: 0,
+  message: '0',
+  ttl: 1,
+  data: {
+    bvid: 'BV1dhyrzME9J',
+    title: '多 动 症 4.0（宋老虎番外篇）',
+    duration: 184,
+    owner: { name: '岩罗Crv', face: '' },
+    pages: [{ cid: 44063850757, page: 1, part: '多 动 症 4.0（宋老虎番外篇）', duration: 184 }],
+  },
+};
+// b23.tv/EetHvFl 跳转后的页面：只含 BV 号、没有 __INITIAL_STATE__（view 失败时页面兜底也拿不到数据）。
+const BILI_PAGE_HTML_FAULT =
+  '<html><head></head><body><a href="https://www.bilibili.com/video/BV1dhyrzME9J">x</a></body></html>';
+// 网络失败重试用例：view 第 1 次请求失败、第 2 次成功。
+const BILI_VIEW_NETFAIL = {
+  code: 0,
+  message: '0',
+  ttl: 1,
+  data: {
+    bvid: 'BV1netfail01',
+    title: '网络重试测试视频',
+    duration: 60,
+    owner: { name: '重试UP', face: '' },
+    pages: [{ cid: 111111111, page: 1, part: '网络重试测试视频', duration: 60 }],
+  },
+};
 // playurl：qn=80 请求、实际返回 720P（qn=64）的单文件 MP4，两条 durl 取 size 最大的。
 const BILI_PLAYURL_64 = {
   code: 0,
@@ -499,6 +529,12 @@ const WB_INCARNATE =
 
 const weiboShowCalls = {};
 
+// buvid3 单测用的 mock 状态：spi 注册次数、注册失败开关、view 请求记录（url + Cookie 头）、view 调用次数。
+let buvid3SpiCalls = 0;
+let buvid3SpiShouldFail = false;
+const biliViewRequests = [];
+let biliViewCalls = {};
+
 // ttwid 单测用的 mock 状态：注册次数、注册失败开关、分享页请求记录（url + Cookie 头）。
 const mockStorage = {};
 let ttwidRegisterCalls = 0;
@@ -663,12 +699,52 @@ global.wx = {
       done({ statusCode: 200, data: BILI_PAGE_HTML_2P, header: {} });
       return;
     }
-    // 哔哩哔哩：view 接口——BV13v411v7Zo 被拦（-412），走页面兜底；BV1toVL64ENg 正常返回。
+    // 哔哩哔哩：故障链接 b23.tv/EetHvFl 跳转后的页面——只含 BV 号，没有 __INITIAL_STATE__。
+    if (url.indexOf('b23.tv/EetHvFl') !== -1) {
+      done({ statusCode: 200, data: BILI_PAGE_HTML_FAULT, header: {} });
+      return;
+    }
+    // buvid3 注册（spi）：每次调用返回不同的 b_3（第 1 次 A…、第 2 次 B…），供重试用例区分。
+    if (url.indexOf('api.bilibili.com/x/frontend/finger/spi') !== -1) {
+      buvid3SpiCalls++;
+      if (buvid3SpiShouldFail) {
+        done({ statusCode: 500, data: { code: -1, message: 'fail' }, header: {} });
+        return;
+      }
+      const tag = buvid3SpiCalls === 1 ? 'A' : 'B';
+      const token = '4CE0F791-' + tag.repeat(4) + '-4CE0-' + tag.repeat(4) + '-' + tag.repeat(12) + 'infoc';
+      done({
+        statusCode: 200,
+        data: { code: 0, data: { b_3: token, b_4: '4CE0F791-' + tag.repeat(4) + 'infoc' }, message: 'ok' },
+        header: {},
+      });
+      return;
+    }
+    // 哔哩哔哩：view 接口——记录每次请求的 url 和 Cookie 头；BV13v411v7Zo 被拦（-412），
+    // 走页面兜底；BV1toVL64ENg 正常返回；BV1dhyrzME9J 无 Cookie 时 -412、有 buvid3 Cookie 时 200；
+    // BV1netfail01 第 1 次请求失败、第 2 次成功。
     if (url.indexOf('api.bilibili.com/x/web-interface/view') !== -1) {
+      biliViewRequests.push({
+        url,
+        cookie: (opts.header && (opts.header.Cookie || opts.header.cookie)) || '',
+      });
+      biliViewCalls[url] = (biliViewCalls[url] || 0) + 1;
       if (url.indexOf('BV13v411v7Zo') !== -1) {
         done({ statusCode: 412, data: BILI_VIEW_412, header: {} });
       } else if (url.indexOf('BV1toVL64ENg') !== -1) {
         done({ statusCode: 200, data: BILI_VIEW_1P, header: {} });
+      } else if (url.indexOf('BV1dhyrzME9J') !== -1) {
+        if (biliViewRequests[biliViewRequests.length - 1].cookie.indexOf('buvid3=') !== -1) {
+          done({ statusCode: 200, data: BILI_VIEW_FAULT, header: {} });
+        } else {
+          done({ statusCode: 412, data: BILI_VIEW_412, header: {} });
+        }
+      } else if (url.indexOf('BV1netfail01') !== -1) {
+        if (biliViewCalls[url] === 1) {
+          fail('request:fail mocked network timeout');
+        } else {
+          done({ statusCode: 200, data: BILI_VIEW_NETFAIL, header: {} });
+        }
       } else {
         fail('request:fail mocked unknown bvid');
       }
@@ -1578,6 +1654,127 @@ async function main() {
     !!biliBadFlow && biliBadFlow.ok === false && biliBadFlow.errorCode === 'bili_blocked',
     JSON.stringify(biliBadFlow)
   );
+
+  console.log('--- 全流程：B 站 buvid3 ---');
+  const BUVID3_A = '4CE0F791-AAAA-4CE0-AAAA-AAAAAAAAAAAAinfoc';
+  const BUVID3_B = '4CE0F791-BBBB-4CE0-BBBB-BBBBBBBBBBBBinfoc';
+  check(
+    'buvid3 格式校验：UUID+infoc 通过、缺后缀/太短/非字符串不通过',
+    parse.isValidBuvid3(BUVID3_A) === true &&
+      parse.isValidBuvid3('4CE0F791-AAAA-4CE0-AAAA-AAAAAAAAAAAA') === false &&
+      parse.isValidBuvid3('shortinfoc') === false &&
+      parse.isValidBuvid3(null) === false
+  );
+
+  // 注册 + 缓存：注册一次进 wx 存储，第二次取用缓存不再注册。
+  parse.clearBilibiliBuvid3Cache();
+  buvid3SpiCalls = 0;
+  const buvid3Registered = await parse.registerBilibiliBuvid3();
+  check('buvid3 注册成功返回 b_3、注册只调一次', buvid3Registered === BUVID3_A && buvid3SpiCalls === 1, buvid3Registered);
+  const buvid3Cached = await parse.getBilibiliBuvid3(false);
+  check('buvid3 缓存命中：第二次取不再注册', buvid3Cached === BUVID3_A && buvid3SpiCalls === 1, String(buvid3Cached));
+  parse.clearBilibiliBuvid3Cache();
+  check('buvid3 清缓存后缓存失效、重新注册拿到新 token', (await parse.getBilibiliBuvid3(false)) === BUVID3_B && buvid3SpiCalls === 2);
+
+  // 注册失败：返回 null，不编 token。
+  parse.clearBilibiliBuvid3Cache();
+  buvid3SpiCalls = 0;
+  buvid3SpiShouldFail = true;
+  const buvid3RegFail = await parse.registerBilibiliBuvid3();
+  buvid3SpiShouldFail = false;
+  check('buvid3 注册失败时返回 null', buvid3RegFail === null && buvid3SpiCalls === 1, JSON.stringify(buvid3RegFail));
+
+  // 全流程：故障链接 b23.tv/EetHvFl → 注册 buvid3 → view 带 Cookie → 解析成功。
+  parse.clearBilibiliBuvid3Cache();
+  buvid3SpiCalls = 0;
+  biliViewRequests.length = 0;
+  biliViewCalls = {};
+  const buvid3FaultFlow = await parse.parseNote('https://b23.tv/EetHvFl');
+  check(
+    '全流程：buvid3 故障链接经 view 带 Cookie 解析成功、标题与 UP 主正确',
+    !!buvid3FaultFlow && buvid3FaultFlow.ok === true && buvid3FaultFlow.platform === 'bilibili' &&
+      buvid3FaultFlow.title === '多 动 症 4.0（宋老虎番外篇）' && buvid3FaultFlow.author.name === '岩罗Crv',
+    JSON.stringify(buvid3FaultFlow && (buvid3FaultFlow.error || buvid3FaultFlow))
+  );
+  check(
+    '全流程：buvid3 故障链接分 P 1 个、cid 44063850757、时长约 184 秒',
+    buvid3FaultFlow && buvid3FaultFlow.parts.length === 1 && buvid3FaultFlow.part.cid === 44063850757 && buvid3FaultFlow.duration === 184,
+    JSON.stringify(buvid3FaultFlow && buvid3FaultFlow.parts)
+  );
+  check(
+    '全流程：buvid3 故障链接匿名实际清晰度 720P',
+    buvid3FaultFlow && buvid3FaultFlow.video && buvid3FaultFlow.video.quality === 64 && buvid3FaultFlow.video.qualityLabel === '720P 高清',
+    JSON.stringify(buvid3FaultFlow && buvid3FaultFlow.video)
+  );
+  check(
+    '全流程：buvid3 故障链接 view 请求带了 Cookie: buvid3=、只注册一次',
+    biliViewRequests.length === 1 && biliViewRequests[0].cookie === 'buvid3=' + BUVID3_A && buvid3SpiCalls === 1,
+    JSON.stringify({ biliViewRequests, buvid3SpiCalls })
+  );
+  const buvid3FaultFlow2 = await parse.parseNote('https://b23.tv/EetHvFl');
+  check(
+    '全流程：buvid3 缓存复用，第二次解析不再注册',
+    !!buvid3FaultFlow2 && buvid3FaultFlow2.ok === true && buvid3SpiCalls === 1,
+    '注册次数 ' + buvid3SpiCalls
+  );
+
+  // 全流程：view -412 时重注册一次（token 从 A 换成 B）再试，仍 -412 后走页面兜底成功。
+  parse.clearBilibiliBuvid3Cache();
+  buvid3SpiCalls = 0;
+  biliViewRequests.length = 0;
+  biliViewCalls = {};
+  const buvid3ReregFlow = await parse.parseNote('https://www.bilibili.com/video/BV13v411v7Zo');
+  check(
+    '全流程：buvid3 view -412 重注册一次后仍 -412、走页面兜底解析成功',
+    !!buvid3ReregFlow && buvid3ReregFlow.ok === true && buvid3ReregFlow.title === '【何同学】整理自己的生活（P2附库克采访）',
+    JSON.stringify(buvid3ReregFlow && (buvid3ReregFlow.error || buvid3ReregFlow))
+  );
+  check(
+    '全流程：buvid3 view -412 时共注册 2 次、view 抓了 2 次、第二次换了新 token',
+    buvid3SpiCalls === 2 &&
+      biliViewRequests.length === 2 &&
+      biliViewRequests[0].cookie === 'buvid3=' + BUVID3_A &&
+      biliViewRequests[1].cookie === 'buvid3=' + BUVID3_B,
+    JSON.stringify({ buvid3SpiCalls, biliViewRequests })
+  );
+
+  // 全流程：spi 注册失败 → view 不带 Cookie → -412 → 重注册也失败 → 页面兜底也无数据 → 老报错 bili_blocked。
+  parse.clearBilibiliBuvid3Cache();
+  buvid3SpiCalls = 0;
+  biliViewRequests.length = 0;
+  biliViewCalls = {};
+  buvid3SpiShouldFail = true;
+  const buvid3SpiFailFlow = await parse.parseNote('https://b23.tv/EetHvFl');
+  buvid3SpiShouldFail = false;
+  check(
+    '全流程：buvid3 spi 失败时故障链接走老报错 errorCode=bili_blocked、不编内容',
+    !!buvid3SpiFailFlow && buvid3SpiFailFlow.ok === false && buvid3SpiFailFlow.errorCode === 'bili_blocked',
+    JSON.stringify(buvid3SpiFailFlow)
+  );
+  check(
+    '全流程：buvid3 spi 失败时注册 2 次（首次 + -412 后重注册）、view 只调 1 次且不带 Cookie',
+    buvid3SpiCalls === 2 && biliViewRequests.length === 1 && biliViewRequests[0].cookie === '',
+    JSON.stringify({ buvid3SpiCalls, biliViewRequests })
+  );
+  parse.clearBilibiliBuvid3Cache();
+
+  // 全流程：view 网络失败重试一次后成功。
+  parse.clearBilibiliBuvid3Cache();
+  buvid3SpiCalls = 0;
+  biliViewRequests.length = 0;
+  biliViewCalls = {};
+  const buvid3NetRetryFlow = await parse.parseNote('https://www.bilibili.com/video/BV1netfail01');
+  check(
+    '全流程：buvid3 view 网络失败重试一次后解析成功',
+    !!buvid3NetRetryFlow && buvid3NetRetryFlow.ok === true && buvid3NetRetryFlow.title === '网络重试测试视频',
+    JSON.stringify(buvid3NetRetryFlow && (buvid3NetRetryFlow.error || buvid3NetRetryFlow))
+  );
+  check(
+    '全流程：buvid3 view 网络失败时只注册 1 次、view 调了 2 次',
+    buvid3SpiCalls === 1 && biliViewRequests.length === 2,
+    JSON.stringify({ buvid3SpiCalls, biliViewRequests })
+  );
+  parse.clearBilibiliBuvid3Cache();
 
   console.log('--- 全流程：微博（mock wx.request） ---');
   const wbTextFlow = await parse.parseNote('https://m.weibo.cn/status/5155768539808352');
